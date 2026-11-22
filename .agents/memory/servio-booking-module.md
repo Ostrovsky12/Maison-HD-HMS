@@ -17,6 +17,12 @@ description: User wants to reuse Maison HD online booking as a module integrated
 
 **How to apply:** Не ототожнювати друк гостьової картки з оновленням внутрішніх полів Servio. Використовувати чинну паперову форму як зразок, не вигадувати замість неї нові правила проживання.
 
+Створення доступу до гостьового кабінету має починатися з бронювання, створеного в самому Servio, без ручного створення кабінету адміністратором. Користувач попросив спочатку вирішити цей процес, а вже потім реалізовувати передачу анкети.
+
+**Why:** Користувач явно встановив цей порядок і вимогу автоматизації.
+
+**How to apply:** Не обмежувати рішення бронюваннями, створеними через Maison HD. Відділяти виявлення бронювання, видачу захищеного доступу та доставку посилання; наявність API читання відомого бронювання не доводить наявності потоку всіх нових бронювань.
+
 The user wants the existing Maison HD online-booking functionality to become a module that integrates with Servio, because Servio charges a lot for its own booking module.
 
 The intended audience is both the user's own complex and other hotels; the user explicitly selected «Для обох варіантів».
