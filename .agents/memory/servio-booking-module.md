@@ -29,6 +29,12 @@ description: User wants to reuse Maison HD online booking as a module integrated
 
 **How to apply:** Не розраховувати на вже налаштовану автоматичну email-розсилку з Servio й не будувати основний вхід лише через email. Відділяти ручне надсилання повідомлення від ручного створення доступу до кабінету.
 
+Користувач обрав «Хочу персональне посилання без SMS» для входу до гостьового кабінету.
+
+**Why:** Користувач явно обрав цей варіант замість номера бронювання та SMS-коду.
+
+**How to apply:** Проєктувати персональне посилання як секретний, випадковий і відкличний доступ до конкретного проживання, не як передбачувану адресу з номером бронювання. Не додавати обов'язкову SMS-перевірку; джерело автоматичного отримання бронювань Servio залишається окремою передумовою.
+
 The user wants the existing Maison HD online-booking functionality to become a module that integrates with Servio, because Servio charges a lot for its own booking module.
 
 The intended audience is both the user's own complex and other hotels; the user explicitly selected «Для обох варіантів».
