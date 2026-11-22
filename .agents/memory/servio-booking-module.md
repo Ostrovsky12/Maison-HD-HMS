@@ -3,6 +3,14 @@ name: Servio booking module goal
 description: User wants to reuse Maison HD online booking as a module integrated with Servio rather than purchase Servio's booking module.
 ---
 
+## Guest online registration scope
+
+Користувач хоче, щоб анкета онлайн check-in з гостьового кабінету автоматично заповнювала реєстраційні дані під відповідним бронюванням у Servio, після чого її можна було роздрукувати.
+
+**Why:** Користувач описав цей бажаний процес і попросив перевірити можливість через наявні API; це не дозвіл змінювати реальні бронювання.
+
+**How to apply:** Відділяти передачу анкети від фактичного поселення/виселення. Перед обіцянкою готовності перевірити прив'язку до конкретного бронювання, права запису й друк у встановленій версії Servio.
+
 The user wants the existing Maison HD online-booking functionality to become a module that integrates with Servio, because Servio charges a lot for its own booking module.
 
 The intended audience is both the user's own complex and other hotels; the user explicitly selected «Для обох варіантів».
