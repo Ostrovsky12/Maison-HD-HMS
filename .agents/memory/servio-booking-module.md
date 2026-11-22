@@ -35,6 +35,12 @@ description: User wants to reuse Maison HD online booking as a module integrated
 
 **How to apply:** Проєктувати персональне посилання як секретний, випадковий і відкличний доступ до конкретного проживання, не як передбачувану адресу з номером бронювання. Не додавати обов'язкову SMS-перевірку; джерело автоматичного отримання бронювань Servio залишається окремою передумовою.
 
+Гість може бачити категорію будинку або номера; показувати конкретний номер кімнати не потрібно.
+
+**Why:** Користувач погодився, що в кабінеті достатньо категорії будинку або номера в готелі.
+
+**How to apply:** Не вимагати точного номера кімнати в гостьовому інтерфейсі. Не підміняти категорію конкретним номером, а доступність пошуку за телефоном та поле категорії перевірити окремо в Servio.
+
 The user wants the existing Maison HD online-booking functionality to become a module that integrates with Servio, because Servio charges a lot for its own booking module.
 
 The intended audience is both the user's own complex and other hotels; the user explicitly selected «Для обох варіантів».
