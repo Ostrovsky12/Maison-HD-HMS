@@ -23,6 +23,12 @@ description: User wants to reuse Maison HD online booking as a module integrated
 
 **How to apply:** Не обмежувати рішення бронюваннями, створеними через Maison HD. Відділяти виявлення бронювання, видачу захищеного доступу та доставку посилання; наявність API читання відомого бронювання не доводить наявності потоку всіх нових бронювань.
 
+Зараз підтвердження бронювання гостю надсилає адміністратор у месенджері.
+
+**Why:** Користувач прямо обрав цей поточний спосіб комунікації.
+
+**How to apply:** Не розраховувати на вже налаштовану автоматичну email-розсилку з Servio; відділяти ручне надсилання повідомлення від ручного створення доступу до кабінету.
+
 The user wants the existing Maison HD online-booking functionality to become a module that integrates with Servio, because Servio charges a lot for its own booking module.
 
 The intended audience is both the user's own complex and other hotels; the user explicitly selected «Для обох варіантів».
