@@ -11,6 +11,12 @@ description: User wants to reuse Maison HD online booking as a module integrated
 
 **How to apply:** Відділяти передачу анкети від фактичного поселення/виселення. Перед обіцянкою готовності перевірити прив'язку до конкретного бронювання, права запису й друк у встановленій версії Servio.
 
+Користувач розрізняє дві форми: «Перша-це ми видаємо паперову гостям на рецепції, друга з системи Сервіо внутрішня».
+
+**Why:** Користувач надав зразки чинної паперової реєстраційної картки DOGODA та внутрішньої картки Servio.
+
+**How to apply:** Не ототожнювати друк гостьової картки з оновленням внутрішніх полів Servio. Використовувати чинну паперову форму як зразок, не вигадувати замість неї нові правила проживання.
+
 The user wants the existing Maison HD online-booking functionality to become a module that integrates with Servio, because Servio charges a lot for its own booking module.
 
 The intended audience is both the user's own complex and other hotels; the user explicitly selected «Для обох варіантів».
