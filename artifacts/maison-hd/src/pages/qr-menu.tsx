@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useParams } from "wouter";
 import { Drawer } from "vaul";
-import { motion, AnimatePresence } from "framer-motion";
 import { 
   Plus, Minus, X, Check, Search, Sparkles, Mic, Send, 
   Loader2, Info, Star, Leaf, Clock
@@ -12,6 +11,17 @@ import { QrTabletop } from "@/components/qr-tabletop";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "");
 const API_BASE = BASE.replace("/maison-hd", "") + "/api/public";
+const DOGODA_WINTER_BACKGROUND_URL = `${API_BASE.replace(/\/public$/, "")}/storage/public-objects/qr-menu/dogoda-winter-forest-v2.jpg`;
+const DOGODA_WINTER_BACKGROUND_STYLE: React.CSSProperties = {
+  backgroundImage: `linear-gradient(rgba(249, 250, 250, .48), rgba(249, 250, 250, .58)), url("${DOGODA_WINTER_BACKGROUND_URL}")`,
+  backgroundSize: "cover",
+  backgroundPosition: "center top",
+  backgroundAttachment: "fixed",
+};
+const DOGODA_WINTER_DRAWER_STYLE: React.CSSProperties = {
+  ...DOGODA_WINTER_BACKGROUND_STYLE,
+  backgroundImage: `linear-gradient(rgba(255, 255, 255, .82), rgba(250, 251, 251, .88)), url("${DOGODA_WINTER_BACKGROUND_URL}")`,
+};
 
 const fmtMoney = (n: any) => parseFloat(n || 0).toLocaleString("uk-UA") + " ₴";
 
@@ -89,6 +99,9 @@ const getCartItemPrice = (c: CartItem) => {
 export default function QrMenuPage() {
   const params = useParams<{ orgSlug: string; tableId: string }>();
   const { orgSlug, tableId } = params;
+  const usesDogodaWinterBackground = orgSlug === "dogoda";
+  const pageBackgroundStyle = usesDogodaWinterBackground ? DOGODA_WINTER_BACKGROUND_STYLE : undefined;
+  const drawerBackgroundStyle = usesDogodaWinterBackground ? DOGODA_WINTER_DRAWER_STYLE : undefined;
 
   const [menu, setMenu] = useState<{ org: any; categories: Category[] } | null>(null);
   const [tableInfo, setTableInfo] = useState<any>(null);
@@ -512,14 +525,14 @@ export default function QrMenuPage() {
   };
 
   if (loading) return (
-    <div className="min-h-[100dvh] bg-[#F9F8F6] flex flex-col items-center justify-center">
+    <div className="min-h-[100dvh] bg-[#F9F8F6] flex flex-col items-center justify-center" style={pageBackgroundStyle}>
       <Loader2 className="w-8 h-8 animate-spin text-[#A37346] mb-4" />
       <p className="text-[#7A756D] font-medium text-sm tracking-wide uppercase">Готуємо меню</p>
     </div>
   );
 
   if (error) return (
-    <div className="min-h-[100dvh] bg-[#F9F8F6] flex items-center justify-center p-6 text-center">
+    <div className="min-h-[100dvh] bg-[#F9F8F6] flex items-center justify-center p-6 text-center" style={pageBackgroundStyle}>
       <div>
         <div className="w-16 h-16 bg-white shadow-sm rounded-full flex items-center justify-center mx-auto mb-6">
           <X className="w-6 h-6 text-red-400" />
@@ -531,7 +544,7 @@ export default function QrMenuPage() {
   );
 
   if (submitted) return (
-    <div className="min-h-[100dvh] bg-[#F9F8F6] flex flex-col items-center justify-center p-6 text-center relative overflow-hidden">
+    <div className="min-h-[100dvh] bg-[#F9F8F6] flex flex-col items-center justify-center p-6 text-center relative overflow-hidden" style={pageBackgroundStyle}>
       <div className="fixed inset-0 pointer-events-none opacity-[0.03] mix-blend-multiply" style={{ backgroundImage: 'url("data:image/svg+xml,%3Csvg viewBox=\'0 0 200 200\' xmlns=\'http://www.w3.org/2000/svg\'%3E%3Cfilter id=\'noiseFilter\'%3E%3CfeTurbulence type=\'fractalNoise\' baseFrequency=\'0.85\' numOctaves=\'3\' stitchTiles=\'stitch\'/%3E%3C/filter%3E%3Crect width=\'100%25\' height=\'100%25\' filter=\'url(%23noiseFilter)\'/%3E%3C/svg%3E")' }} />
       <div className="w-20 h-20 bg-[#2D2A26] rounded-full flex items-center justify-center mb-8 shadow-xl relative z-10">
         <Check className="w-10 h-10 text-[#A37346]" />
@@ -565,10 +578,10 @@ export default function QrMenuPage() {
   );
 
   return (
-    <div className="min-h-[100dvh] bg-[#F9F8F6] relative">
+    <div className="min-h-[100dvh] bg-[#F9F8F6] relative" style={pageBackgroundStyle}>
       <div className="fixed inset-0 pointer-events-none opacity-[0.03] mix-blend-multiply" style={{ backgroundImage: 'url("data:image/svg+xml,%3Csvg viewBox=\'0 0 200 200\' xmlns=\'http://www.w3.org/2000/svg\'%3E%3Cfilter id=\'noiseFilter\'%3E%3CfeTurbulence type=\'fractalNoise\' baseFrequency=\'0.85\' numOctaves=\'3\' stitchTiles=\'stitch\'/%3E%3C/filter%3E%3Crect width=\'100%25\' height=\'100%25\' filter=\'url(%23noiseFilter)\'/%3E%3C/svg%3E")' }} />
       
-      <header className="px-5 pt-8 pb-4 flex justify-between items-start sticky top-0 z-30 bg-[#F9F8F6]/95 backdrop-blur-md transition-all">
+      <header className={`px-5 pt-8 pb-4 flex justify-between items-start sticky top-0 z-30 backdrop-blur-md transition-all ${usesDogodaWinterBackground ? "bg-white/70" : "bg-[#F9F8F6]/95"}`}>
         {!isSearchActive ? (
           <>
             <div>
@@ -650,7 +663,7 @@ export default function QrMenuPage() {
       )}
 
       {!isSearchActive && (
-        <div className="sticky top-[278px] z-30 bg-[#F9F8F6]/95 backdrop-blur-md pb-3 pt-2">
+        <div className={`sticky top-[278px] z-30 backdrop-blur-md pb-3 pt-2 ${usesDogodaWinterBackground ? "bg-white/75" : "bg-[#F9F8F6]/95"}`}>
           <div className="flex px-5 overflow-x-auto gap-2 hide-scrollbar">
             {filteredCategories.map(cat => (
               <button 
@@ -755,26 +768,6 @@ export default function QrMenuPage() {
           {totalItems === 0 && <span className="text-sm">AI-консьєрж</span>}
         </button>
         
-        <AnimatePresence>
-          {totalItems > 0 && (
-            <motion.button 
-              initial={{ opacity: 0, y: 40 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 40 }}
-              onClick={() => setShowCart(true)}
-              className="flex-1 h-[52px] bg-[#2D2A26] rounded-full shadow-[0_8px_30px_rgb(45,42,38,0.25)] flex items-center justify-between px-5 text-white pointer-events-auto hover:bg-[#1A1815] transition-colors"
-              data-testid="button-cart"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-[26px] h-[26px] rounded-full bg-[#A37346] flex items-center justify-center text-xs font-bold shadow-inner">
-                  {totalItems}
-                </div>
-                <span className="font-medium text-sm">Переглянути замовлення</span>
-              </div>
-              <span className="font-medium text-sm">{fmtMoney(totalAmount)}</span>
-            </motion.button>
-          )}
-        </AnimatePresence>
       </div>
 
       {/* Item Detail Drawer */}
@@ -891,7 +884,11 @@ export default function QrMenuPage() {
       <Drawer.Root open={showCart} onOpenChange={setShowCart}>
         <Drawer.Portal>
           <Drawer.Overlay className="fixed inset-0 bg-black/40 z-50 backdrop-blur-sm" />
-          <Drawer.Content className="fixed bottom-0 left-0 right-0 max-h-[92vh] h-full flex flex-col rounded-t-[2rem] bg-[#F9F8F6] z-50 focus:outline-none shadow-2xl" data-testid="drawer-cart">
+          <Drawer.Content
+            className={`fixed bottom-0 left-0 right-0 max-h-[92vh] h-full flex flex-col rounded-t-[2rem] z-50 focus:outline-none shadow-2xl ${usesDogodaWinterBackground ? "bg-white/90" : "bg-[#F9F8F6]"}`}
+            style={drawerBackgroundStyle}
+            data-testid="drawer-cart"
+          >
             <div className="shrink-0 pt-5 pb-4 px-6 bg-white rounded-t-[2rem] flex items-center justify-between border-b border-stone-100">
               <h2 className="text-2xl font-serif text-[#2D2A26]">Ваше замовлення</h2>
               <button onClick={() => setShowCart(false)} className="w-8 h-8 flex items-center justify-center bg-stone-100 rounded-full text-stone-500 hover:bg-stone-200 transition-colors">
@@ -932,6 +929,20 @@ export default function QrMenuPage() {
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
+                      </div>
+                      <div className="relative h-[76px] w-[76px] shrink-0 overflow-hidden rounded-2xl border border-stone-100 bg-gradient-to-br from-[#F4E9DA] to-[#E6D2B8]">
+                        <span className="absolute inset-0 flex items-center justify-center font-serif text-2xl text-[#A37346]" aria-hidden="true">
+                          {cleanString(c.item.name).charAt(0).toLocaleUpperCase("uk-UA")}
+                        </span>
+                        {c.item.imageUrl && (
+                          <img
+                            src={c.item.imageUrl}
+                            alt=""
+                            className="relative h-full w-full object-cover"
+                            onError={event => { event.currentTarget.style.display = "none"; }}
+                            data-testid={`cart-image-${c.item.id}`}
+                          />
+                        )}
                       </div>
                       <div className="flex-1 min-w-0 py-1">
                         <div className="flex justify-between items-start mb-1">

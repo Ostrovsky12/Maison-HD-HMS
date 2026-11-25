@@ -15,6 +15,12 @@ The guest QR menu should keep the menu below a live tabletop area; adding a dish
 
 **How to apply:** Bind the tabletop only to the existing cart and checkout flow. Do not create a second order state or send an order merely because a guest adds a visual item to the table. Preserve quantity, modifier, bill-change, and checkout behavior.
 
+The user likes the tabletop concept, but the floating «Переглянути замовлення» bar must not cover menu items. Show item photos in the order sheet, and use a winter-forest background for DOGODA's full-screen QR experience.
+
+**Why:** The user approved the direction and supplied screenshots showing the overlap and photo-less cart, then requested a winter forest as the background.
+
+**How to apply:** Use the existing tabletop order summary instead of a second fixed cart bar. Reuse each menu item's actual image URL in the cart; keep a clear fallback when no photo exists. Scope the winter treatment to DOGODA so other organizations retain their own presentation.
+
 ## Grouped service points and shared QR use
 
 The user will create QR codes by groups in this system: «Будинки» for 14 houses («Будинок 1», «Будинок 2», etc.), «Готель» for 18 rooms (examples «Готель 21», «22», «23»), a restaurant hall with 10 tables (example labels «Зал ресторану 5, 7, 9, 13»), and a restaurant terrace with its own numbering.

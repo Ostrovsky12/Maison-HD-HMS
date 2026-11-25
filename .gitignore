@@ -2,6 +2,7 @@
 
 # compiled output
 /generated-artifacts/
+/attached_assets/generated_images/
 dist
 tmp
 out-tsc
