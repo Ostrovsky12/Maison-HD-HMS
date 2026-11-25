@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { QrServiceBill } from "@/components/qr-service-bill";
+import { QrTabletop } from "@/components/qr-tabletop";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "");
 const API_BASE = BASE.replace("/maison-hd", "") + "/api/public";
@@ -606,6 +607,13 @@ export default function QrMenuPage() {
         )}
       </header>
       {orgSlug && tableId && <QrServiceBill orgSlug={orgSlug} tableId={tableId} onBill={handleBill} />}
+      <QrTabletop
+        items={cart}
+        totalItems={totalItems}
+        totalAmount={totalAmount}
+        tableLabel={tableInfo?.number ? `Стіл ${tableInfo.number}` : undefined}
+        onOpenOrder={() => setShowCart(true)}
+      />
 
       {!isSearchActive && popularItems.length > 0 && (
         <section className="py-4 relative z-20">
@@ -642,7 +650,7 @@ export default function QrMenuPage() {
       )}
 
       {!isSearchActive && (
-        <div className="sticky top-[88px] z-30 bg-[#F9F8F6]/95 backdrop-blur-md pb-3 pt-2">
+        <div className="sticky top-[278px] z-30 bg-[#F9F8F6]/95 backdrop-blur-md pb-3 pt-2">
           <div className="flex px-5 overflow-x-auto gap-2 hide-scrollbar">
             {filteredCategories.map(cat => (
               <button 

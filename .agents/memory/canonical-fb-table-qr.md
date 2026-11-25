@@ -9,6 +9,12 @@ F&B table QR codes must open the Maison HD public QR menu and must use the organ
 
 **How to apply:** Generate table QR values only after the authenticated organization endpoint returns a slug. Keep QR rendering local so availability of a third-party image service cannot prevent scanning. Outlet-wide QR behavior may remain separate until outlet filtering is supported by the canonical menu.
 
+The guest QR menu should keep the menu below a live tabletop area; adding a dish or drink should immediately show it on the table and in the existing cart/order.
+
+**Why:** The user approved adapting a menu concept where the guest sees selected items visually on the table while browsing the menu.
+
+**How to apply:** Bind the tabletop only to the existing cart and checkout flow. Do not create a second order state or send an order merely because a guest adds a visual item to the table. Preserve quantity, modifier, bill-change, and checkout behavior.
+
 ## Grouped service points and shared QR use
 
 The user will create QR codes by groups in this system: «Будинки» for 14 houses («Будинок 1», «Будинок 2», etc.), «Готель» for 18 rooms (examples «Готель 21», «22», «23»), a restaurant hall with 10 tables (example labels «Зал ресторану 5, 7, 9, 13»), and a restaurant terrace with its own numbering.
