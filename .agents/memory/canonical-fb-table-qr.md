@@ -21,6 +21,12 @@ The user likes the tabletop concept, but the floating «Переглянути �
 
 **How to apply:** Use the existing tabletop order summary instead of a second fixed cart bar. Reuse each menu item's actual image URL in the cart; keep a clear fallback when no photo exists. Scope the winter treatment to DOGODA so other organizations retain their own presentation.
 
+The user chose a more visible winter background over the initial muted treatment.
+
+**Why:** The first mobile preview looked too washed out to show the forest clearly.
+
+**How to apply:** Keep the trees visibly textured across the menu and order sheet, while retaining enough contrast for labels and controls.
+
 ## Grouped service points and shared QR use
 
 The user will create QR codes by groups in this system: «Будинки» for 14 houses («Будинок 1», «Будинок 2», etc.), «Готель» for 18 rooms (examples «Готель 21», «22», «23»), a restaurant hall with 10 tables (example labels «Зал ресторану 5, 7, 9, 13»), and a restaurant terrace with its own numbering.

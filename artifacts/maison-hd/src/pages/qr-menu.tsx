@@ -13,14 +13,14 @@ const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "");
 const API_BASE = BASE.replace("/maison-hd", "") + "/api/public";
 const DOGODA_WINTER_BACKGROUND_URL = `${API_BASE.replace(/\/public$/, "")}/storage/public-objects/qr-menu/dogoda-winter-forest-v2.jpg`;
 const DOGODA_WINTER_BACKGROUND_STYLE: React.CSSProperties = {
-  backgroundImage: `linear-gradient(rgba(249, 250, 250, .48), rgba(249, 250, 250, .58)), url("${DOGODA_WINTER_BACKGROUND_URL}")`,
+  backgroundImage: `linear-gradient(rgba(249, 250, 250, .20), rgba(249, 250, 250, .30)), url("${DOGODA_WINTER_BACKGROUND_URL}")`,
   backgroundSize: "cover",
   backgroundPosition: "center top",
   backgroundAttachment: "fixed",
 };
 const DOGODA_WINTER_DRAWER_STYLE: React.CSSProperties = {
   ...DOGODA_WINTER_BACKGROUND_STYLE,
-  backgroundImage: `linear-gradient(rgba(255, 255, 255, .82), rgba(250, 251, 251, .88)), url("${DOGODA_WINTER_BACKGROUND_URL}")`,
+  backgroundImage: `linear-gradient(rgba(255, 255, 255, .70), rgba(250, 251, 251, .78)), url("${DOGODA_WINTER_BACKGROUND_URL}")`,
 };
 
 const fmtMoney = (n: any) => parseFloat(n || 0).toLocaleString("uk-UA") + " ₴";
