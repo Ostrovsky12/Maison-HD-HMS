@@ -3,7 +3,7 @@ import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { organizationsTable } from "./organizations";
 
-export const roleEnum = pgEnum("role", ["super_admin", "owner", "manager", "reception", "housekeeping"]);
+export const roleEnum = pgEnum("role", ["super_admin", "owner", "manager", "reception", "housekeeping", "technician"]);
 
 export const usersTable = pgTable("users", {
   id: serial("id").primaryKey(),

@@ -1,4 +1,5 @@
 import { useLocation } from "wouter";
+import { isPathAllowedForRole } from "@/lib/field-roles";
 import { createPortal } from "react-dom";
 import { MaisonLogo } from "@/components/MaisonLogo";
 import {
@@ -64,6 +65,7 @@ const NAV: NavSection[] = [
       { name: "Прибирання",     path: "/housekeeping", icon: Sparkles, roles: null, moduleKey: "pms" },
       { name: "Тех. служба",    path: "/maintenance",  icon: Wrench,   roles: null, moduleKey: "maintenance" },
       { name: "Вигляд техніка", path: "/tech",         icon: Hammer,   roles: null, moduleKey: "maintenance" },
+      { name: "Мої завдання",   path: "/my-tasks",     icon: Sparkles, roles: ["housekeeping", "manager", "owner", "super_admin"], moduleKey: "pms" },
       { name: "Активності",     path: "/activities",   icon: Bike,     roles: null },
       { name: "Проживання",     path: "/accommodation",icon: BedDouble,roles: null, moduleKey: "pms" },
       { name: "Внутрішні операції", path: "/operations",   icon: Layers,       roles: null },
@@ -227,16 +229,19 @@ const NOTIF_COLORS: Record<string, string> = {
   cancellation: "bg-red-100 text-red-700",
   alert: "bg-orange-100 text-orange-700",
   housekeeping: "bg-violet-100 text-violet-700",
+  maintenance: "bg-sky-100 text-sky-700",
   report: "bg-gray-100 text-gray-700",
 };
 const NOTIF_LABELS: Record<string, string> = {
   booking_created: "Бронювання", checkin: "Заїзд", checkout: "Виїзд",
   cancellation: "Скасування", alert: "Увага", housekeeping: "Прибирання", report: "Звіт",
+  maintenance: "Техслужба",
 };
 
 const NOTIF_NAV: Record<string, string> = {
   booking_created: "/bookings", checkin: "/bookings", checkout: "/bookings",
   cancellation: "/bookings", alert: "/bookings", housekeeping: "/housekeeping", report: "/analytics",
+  maintenance: "/maintenance",
   guest_message: "/bookings",
 };
 
@@ -640,6 +645,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
         {NAV.map((section) => {
           const visibleItems = section.items.filter(item =>
             (!item.roles || item.roles.includes(userRole)) &&
+            isPathAllowedForRole(userRole, item.path) &&
             isModuleEnabled(item.moduleKey)
           );
           if (!visibleItems.length) return null;

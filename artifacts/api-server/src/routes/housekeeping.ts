@@ -1,5 +1,7 @@
 import { Router } from "express";
-import { db } from "@workspace/db";
+import { db, pool } from "@workspace/db";
+import { onCleaningDone, fireAndLog } from "../lib/department-notify.js";
+import { logger } from "../lib/logger.js";
 import { housekeepingTasksTable, unitsTable, usersTable, propertiesTable } from "@workspace/db/schema";
 import { eq, and, inArray, count, lt } from "drizzle-orm";
 import { requireAuth } from "../lib/auth.js";
@@ -262,6 +264,9 @@ router.post("/tasks/:taskId/complete", requireAuth, async (req, res) => {
     updatedAt: new Date(),
   }).where(eq(housekeepingTasksTable.id, taskId)).returning();
   if (!task) { res.status(404).json({ error: "Not Found", message: "Task not found" }); return; }
+  if (user.organizationId) {
+    fireAndLog(onCleaningDone(pool as any, user.organizationId, taskId, user.userId ?? user.id), logger, "room ready notification");
+  }
   const result = await fetchTaskWithJoins(taskId);
   res.json(result || task);
 });
@@ -274,13 +279,78 @@ router.post("/tasks/:taskId/verify", requireAuth, async (req, res) => {
   }
   const { verificationNotes } = req.body || {};
   const [task] = await db.update(housekeepingTasksTable).set({
-    status: "verified", verifiedById: user.id, verifiedAt: new Date(),
+    status: "verified", verifiedById: user.userId ?? user.id, verifiedAt: new Date(),
     ...(verificationNotes !== undefined && { verificationNotes }),
     updatedAt: new Date(),
   }).where(eq(housekeepingTasksTable.id, taskId)).returning();
   if (!task) { res.status(404).json({ error: "Not Found", message: "Task not found" }); return; }
+  if (user.organizationId) {
+    fireAndLog(onCleaningDone(pool as any, user.organizationId, taskId, user.userId ?? user.id), logger, "room ready notification");
+  }
   const result = await fetchTaskWithJoins(taskId);
   res.json(result || task);
+});
+
+// ── Housekeeper cabinet ("Мої завдання на сьогодні") ─────────────────────────
+// Tasks assigned to me that are open or finished today, plus unassigned open
+// tasks due today or earlier that I can take.
+router.get("/my-tasks", requireAuth, async (req, res) => {
+  const user = (req as any).user;
+  if (!user.organizationId) { res.status(403).json({ error: "Виберіть готель" }); return; }
+  const { rows } = await pool.query(
+    `SELECT ht.id, ht.unit_id AS "unitId", u.name AS "unitName", u.floor, u.housekeeping_status AS "roomStatus",
+            p.name AS "propertyName", ht.title, ht.description, ht.task_type::text AS "taskType",
+            ht.status::text AS status, ht.priority::text AS priority, ht.due_date AS "dueDate",
+            ht.checklist, ht.notes, ht.estimated_minutes AS "estimatedMinutes",
+            ht.start_time AS "startTime", ht.end_time AS "endTime", ht.assigned_to_id AS "assignedToId",
+            (ht.assigned_to_id = $2) AS mine
+       FROM housekeeping_tasks ht
+       JOIN units u ON u.id = ht.unit_id
+       JOIN properties p ON p.id = u.property_id
+      WHERE p.organization_id = $1
+        AND (
+          (ht.assigned_to_id = $2 AND (ht.status::text IN ('pending', 'in_progress') OR ht.end_time::date = CURRENT_DATE))
+          OR (ht.assigned_to_id IS NULL AND ht.status::text = 'pending' AND (ht.due_date IS NULL OR ht.due_date <= CURRENT_DATE))
+        )
+      ORDER BY (ht.assigned_to_id = $2) DESC NULLS LAST,
+               CASE ht.status::text WHEN 'in_progress' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
+               CASE ht.priority::text WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+               ht.due_date NULLS LAST, ht.id`,
+    [user.organizationId, user.userId ?? user.id],
+  );
+  res.json(rows);
+});
+
+/** Take an unassigned task. Fails if somebody else took it first. */
+router.post("/tasks/:taskId/claim", requireAuth, async (req, res) => {
+  const user = (req as any).user;
+  const taskId = parseInt(String(req.params.taskId));
+  if (!user.organizationId || !(await isTaskInOrg(taskId, user.organizationId))) {
+    res.status(404).json({ error: "Задачу не знайдено" }); return;
+  }
+  const r = await pool.query(
+    `UPDATE housekeeping_tasks SET assigned_to_id = $2, updated_at = NOW()
+      WHERE id = $1 AND (assigned_to_id IS NULL OR assigned_to_id = $2) RETURNING id`,
+    [taskId, user.userId ?? user.id],
+  );
+  if (!r.rowCount) { res.status(409).json({ error: "Задачу вже взяв інший співробітник" }); return; }
+  res.json(await fetchTaskWithJoins(taskId));
+});
+
+/** Tick a checklist item from the phone. */
+router.patch("/tasks/:taskId/checklist", requireAuth, async (req, res) => {
+  const user = (req as any).user;
+  const taskId = parseInt(String(req.params.taskId));
+  if (!user.organizationId || !(await isTaskInOrg(taskId, user.organizationId))) {
+    res.status(404).json({ error: "Задачу не знайдено" }); return;
+  }
+  const { itemId, checked } = req.body || {};
+  const [task] = await db.select({ checklist: housekeepingTasksTable.checklist }).from(housekeepingTasksTable)
+    .where(eq(housekeepingTasksTable.id, taskId)).limit(1);
+  const list = Array.isArray(task?.checklist) ? task!.checklist : [];
+  const next = list.map((i: any) => (String(i.id) === String(itemId) ? { ...i, checked: checked === true } : i));
+  await db.update(housekeepingTasksTable).set({ checklist: next, updatedAt: new Date() }).where(eq(housekeepingTasksTable.id, taskId));
+  res.json({ checklist: next });
 });
 
 router.get("/unit-statuses", requireAuth, async (req, res) => {

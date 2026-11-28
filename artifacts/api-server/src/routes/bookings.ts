@@ -12,6 +12,7 @@ import { sellerIsVatPayer, vatForLine, isAccommodationType } from "../lib/vat-po
 import { saveBookingInvoice, invoiceLockReason, invoiceHasAct } from "../lib/booking-invoice-save.js";
 import { peekInvoiceNumber } from "../lib/document-numbering.js";
 import { autoActOnCheckout } from "../lib/act-from-invoice.js";
+import { notifyDepartment, fireAndLog } from "../lib/department-notify.js";
 import { lockAndAssertUnitAvailability } from "../lib/accommodation-availability.js";
 import { randomBytes } from "crypto";
 
@@ -1616,7 +1617,7 @@ router.post("/:bookingId/checkin", requireAuth, requireBookingOwnership, async (
   const guestName = guest ? `${guest.firstName} ${guest.lastName}` : "Гість";
 
   await db.insert(notificationsTable).values({
-    userId: user.id,
+    userId: user.userId ?? user.id,
     bookingId,
     type: "checkin",
     title: "Check-in виконано",
@@ -1663,14 +1664,17 @@ router.post("/:bookingId/checkout", requireAuth, requireBookingOwnership, async 
     }).where(eq(guestsTable.id, guest.id)).catch(() => {});
   }
 
-  await db.insert(notificationsTable).values({
-    userId: user.id,
-    bookingId,
-    type: "checkout",
-    title: "Check-out виконано",
-    message: `${guestName} виселився з ${unit?.name || "номера"} (${booking.checkOut})`,
-    priority: "normal",
-  }).catch(() => {});
+  // Housekeeping (not the receptionist who pressed the button) learns the room is free.
+  if (unit && user.organizationId) {
+    await pool.query(`UPDATE units SET housekeeping_status = 'dirty', updated_at = NOW() WHERE id = $1`, [unit.id])
+      .catch((err: any) => logger.warn({ err: err?.message, unitId: unit.id }, "mark unit dirty on checkout failed"));
+    fireAndLog(notifyDepartment(pool as any, user.organizationId, "housekeeping", {
+      type: "checkout", bookingId, priority: "high",
+      title: "Виїзд: потрібне прибирання",
+      message: `${unit.name}: гість ${guestName} виїхав, номер звільнено`,
+      url: "/housekeeping",
+    }, { excludeUserId: user.userId ?? user.id }), logger, "checkout housekeeping notification");
+  }
 
   // Auto-create housekeeping cleaning task after checkout
   if (unit) {
@@ -1692,13 +1696,13 @@ router.post("/:bookingId/checkout", requireAuth, requireBookingOwnership, async 
         { id: "6", text: "Перевірити наявність забутих речей", checked: false },
         { id: "7", text: "Провітрити приміщення", checked: false },
       ],
-    }).catch(() => {});
+    }).catch((err: any) => logger.error({ err: err?.message, bookingId }, "checkout cleaning task was not created"));
   }
 
   // Optional automatic act from the booking invoice (Бухгалтерія → налаштування документів).
   let autoAct: Awaited<ReturnType<typeof autoActOnCheckout>> | null = null;
   if (user.organizationId) {
-    autoAct = await autoActOnCheckout(pool as any, user.organizationId, bookingId, user.id ?? null);
+    autoAct = await autoActOnCheckout(pool as any, user.organizationId, bookingId, (user.userId ?? user.id) ?? null);
     if (autoAct.status === "failed") logger.warn({ bookingId, err: autoAct.error }, "auto act on checkout failed");
   }
 
@@ -1730,7 +1734,7 @@ router.post("/:bookingId/cancel", requireAuth, requireBookingOwnership, async (r
   const guestName = guest ? `${guest.firstName} ${guest.lastName}` : "Гість";
 
   await db.insert(notificationsTable).values({
-    userId: user.id,
+    userId: user.userId ?? user.id,
     bookingId,
     type: "cancellation",
     title: "Бронювання скасовано",
@@ -2006,7 +2010,7 @@ router.post("/:bookingId/invoice", requireAuth, requireBookingOwnership, async (
       return res.status(400).json({ error: "organization_id is required — cannot create an invoice without a tenant" });
     }
     const result = await saveBookingInvoice(pool as any, {
-      orgId: user.organizationId, userId: user.id ?? null, bookingId, body: req.body,
+      orgId: user.organizationId, userId: (user.userId ?? user.id) ?? null, bookingId, body: req.body,
     });
     if (!result.ok) {
       return res.status(result.status).json({

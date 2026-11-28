@@ -2,7 +2,9 @@ import { Router } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../lib/auth.js";
-import { sendPushToOrg, sendPushToUsers } from "./push.js";
+import { pool } from "@workspace/db";
+import { notifyDepartment, notifyUsers, onRepairDone, syncUnitOutOfOrder, fireAndLog } from "../lib/department-notify.js";
+import { logger } from "../lib/logger.js";
 
 const router = Router();
 
@@ -11,7 +13,7 @@ function getOrg(req: any): number {
   return Number(req.user?.organizationId ?? req.user?.organization_id);
 }
 function getUserId(req: any): number | null {
-  return req.user?.id ?? null;
+  return req.user?.userId ?? req.user?.id ?? null;
 }
 
 router.use(requireAuth, (req: any, res, next) => {
@@ -169,7 +171,7 @@ router.post("/", requireAuth, async (req: any, res) => {
     const {
       propertyId, unitId, title, description, category, priority,
       assignedToUserId, estimatedDurationMin, estimatedCost,
-      partsCost, laborCost, vendorName, notes, dueDate, tags
+      partsCost, laborCost, vendorName, notes, dueDate, tags, blocksRoom
     } = req.body;
 
     const nullStr = (v: any) => (v === "" || v === null || v === undefined) ? null : v;
@@ -179,7 +181,7 @@ router.post("/", requireAuth, async (req: any, res) => {
       INSERT INTO maintenance_requests (
         organization_id, property_id, unit_id, title, description, category, priority,
         reported_by_user_id, assigned_to_user_id, estimated_duration_min, estimated_cost,
-        parts_cost, labor_cost, vendor_name, notes, due_date, tags
+        parts_cost, labor_cost, vendor_name, notes, due_date, tags, blocks_room
       ) VALUES (
         ${orgId},
         ${nullNum(propertyId)}, ${nullNum(unitId)},
@@ -191,7 +193,8 @@ router.post("/", requireAuth, async (req: any, res) => {
         ${nullNum(partsCost)}, ${nullNum(laborCost)},
         ${nullStr(vendorName)}, ${nullStr(notes)},
         ${nullStr(dueDate)},
-        ${JSON.stringify(tags ?? [])}::jsonb
+        ${JSON.stringify(tags ?? [])}::jsonb,
+        ${blocksRoom === true && nullNum(unitId) !== null}
       )
       RETURNING *
     `);
@@ -212,10 +215,20 @@ router.post("/", requireAuth, async (req: any, res) => {
       tag: `maintenance-${newReq.id}`,
       data: { url: "/maintenance" }
     };
+    // Assignee, or the technicians on duty — not the whole hotel.
     if (newReq.assigned_to_user_id) {
-      sendPushToUsers([newReq.assigned_to_user_id], pushPayload).catch(() => {});
+      fireAndLog(notifyUsers(pool as any, orgId, [newReq.assigned_to_user_id], {
+        type: "maintenance", title: pushPayload.title, message: newReq.title, url: "/tech",
+        priority: newReq.priority === "critical" ? "critical" : newReq.priority === "high" ? "high" : "normal",
+      }), logger, "maintenance assignee notification");
     } else {
-      sendPushToOrg(orgId, pushPayload, userId ?? undefined).catch(() => {});
+      fireAndLog(notifyDepartment(pool as any, orgId, "maintenance", {
+        type: "maintenance", title: pushPayload.title, message: newReq.title, url: "/tech",
+        priority: newReq.priority === "critical" ? "critical" : newReq.priority === "high" ? "high" : "normal",
+      }, { excludeUserId: userId }), logger, "maintenance department notification");
+    }
+    if (newReq.blocks_room) {
+      fireAndLog(syncUnitOutOfOrder(pool as any, orgId, newReq.unit_id, userId), logger, "out-of-order sync");
     }
 
     res.status(201).json({ request: newReq });
@@ -276,6 +289,8 @@ router.patch("/:id", requireAuth, async (req: any, res) => {
         INSERT INTO maintenance_logs (request_id, user_id, action, old_status, new_status, note)
         VALUES (${id}, ${userId}, 'status_changed', ${oldStatus}::maintenance_status, ${status}::maintenance_status, ${'Статус змінено з ' + oldStatus + ' на ' + status})
       `);
+      // Author learns the repair is done; out-of-order rooms go back on sale.
+      fireAndLog(onRepairDone(pool as any, orgId, id, userId), logger, "repair status notification");
     }
 
     res.json({ request: r.rows[0] });

@@ -132,6 +132,8 @@ import WaiterStationPage from "@/pages/waiter-station";
 import DeliveryPage from "@/pages/delivery";
 import RatesPage from "@/pages/rates";
 import TechPage from "@/pages/tech";
+import MyTasksPage from "@/pages/my-tasks";
+import { homeForRole, isPathAllowedForRole } from "@/lib/field-roles";
 import LegalPage from "@/pages/legal";
 import PublicInvoicePage from "@/pages/public-invoice";
 
@@ -185,6 +187,7 @@ class ErrorBoundary extends React.Component<
 
 function ProtectedRoute({ component: Component, roles }: { component: React.ComponentType; roles?: string[] }) {
   const { data: user, isLoading, error } = useGetMe();
+  const [location] = useLocation();
 
   if (isLoading) {
     return (
@@ -199,7 +202,12 @@ function ProtectedRoute({ component: Component, roles }: { component: React.Comp
   }
 
   if (roles && !roles.includes(user.role)) {
-    return <Redirect to="/dashboard" />;
+    return <Redirect to={homeForRole(user.role)} />;
+  }
+
+  // Покоївка / технік: only their cabinet, never guests, bookings or finances.
+  if (!isPathAllowedForRole(user.role, location)) {
+    return <Redirect to={homeForRole(user.role)} />;
   }
 
   // Redirect new owners/managers to onboarding wizard on first login
@@ -223,7 +231,7 @@ function HomeRoute() {
   }
 
   if (user) {
-    return <Redirect to="/dashboard" />;
+    return <Redirect to={homeForRole(user.role)} />;
   }
 
   return <DemoPage />;
@@ -356,6 +364,7 @@ function Router() {
       <Route path="/qr-menu/:orgSlug/:tableId" component={QrMenuPage} />
       <Route path="/qr-menu/:orgSlug" component={QrMenuPage} />
       <Route path="/tech"><ProtectedRoute component={TechPage} /></Route>
+      <Route path="/my-tasks"><ProtectedRoute component={MyTasksPage} /></Route>
       <Route path="/legal/:doc" component={LegalPage} />
       <Route path="/legal" component={LegalPage} />
 

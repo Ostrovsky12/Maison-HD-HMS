@@ -5,7 +5,7 @@ import { usersTable } from "./users";
 import { bookingsTable } from "./bookings";
 
 export const notificationPriorityEnum = pgEnum("notification_priority", ["low", "normal", "high", "critical"]);
-export const notificationTypeEnum = pgEnum("notification_type", ["booking_created", "checkin", "checkout", "cancellation", "alert", "report", "housekeeping"]);
+export const notificationTypeEnum = pgEnum("notification_type", ["booking_created", "checkin", "checkout", "cancellation", "alert", "report", "housekeeping", "maintenance"]);
 
 export const notificationsTable = pgTable("notifications", {
   id: serial("id").primaryKey(),

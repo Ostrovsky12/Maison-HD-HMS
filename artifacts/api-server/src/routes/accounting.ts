@@ -405,7 +405,7 @@ router.post("/documents/from-invoice/:invoiceId", async (req: any, res) => {
       return res.status(400).json({ error: "Некоректне джерело рахунку" });
     }
     const result = await createActFromInvoice(pool as any, {
-      orgId, userId: req.user?.id ?? null, invoiceId, invoiceSource, vatMode, adjustedAmount, subject,
+      orgId, userId: req.user?.userId ?? req.user?.id ?? null, invoiceId, invoiceSource, vatMode, adjustedAmount, subject,
       counterpartyOverride, legalEntityIdOverride: legalEntityIdOverride ? Number(legalEntityIdOverride) : null,
     });
     if (!result.ok) {
