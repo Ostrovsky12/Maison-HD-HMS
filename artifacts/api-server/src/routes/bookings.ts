@@ -8,7 +8,10 @@ import { generateLiqPayForm, verifyLiqPayCallback, parseLiqPayData } from "../li
 import { generateBookingQR } from "../lib/qr.js";
 import { logger } from "../lib/logger.js";
 import { notifyBookingCreated, notifyCheckIn } from "../lib/notify.js";
-import { calculateInvoiceTotals } from "../lib/invoice-totals.js";
+import { sellerIsVatPayer, vatForLine, isAccommodationType } from "../lib/vat-policy.js";
+import { saveBookingInvoice, invoiceLockReason, invoiceHasAct } from "../lib/booking-invoice-save.js";
+import { peekInvoiceNumber } from "../lib/document-numbering.js";
+import { autoActOnCheckout } from "../lib/act-from-invoice.js";
 import { lockAndAssertUnitAvailability } from "../lib/accommodation-availability.js";
 import { randomBytes } from "crypto";
 
@@ -1692,7 +1695,14 @@ router.post("/:bookingId/checkout", requireAuth, requireBookingOwnership, async 
     }).catch(() => {});
   }
 
-  res.json({ ...updated, totalAmount: Number(updated.totalAmount), paidAmount: Number(updated.paidAmount) });
+  // Optional automatic act from the booking invoice (Бухгалтерія → налаштування документів).
+  let autoAct: Awaited<ReturnType<typeof autoActOnCheckout>> | null = null;
+  if (user.organizationId) {
+    autoAct = await autoActOnCheckout(pool as any, user.organizationId, bookingId, user.id ?? null);
+    if (autoAct.status === "failed") logger.warn({ bookingId, err: autoAct.error }, "auto act on checkout failed");
+  }
+
+  res.json({ ...updated, totalAmount: Number(updated.totalAmount), paidAmount: Number(updated.paidAmount), autoAct });
 });
 
 // POST /api/bookings/:bookingId/cancel — cancel a booking
@@ -1986,70 +1996,26 @@ router.post("/:bookingId/payment-link", requireAuth, requireBookingOwnership, as
 });
 
 // POST /api/bookings/:bookingId/invoice — save invoice to DB
+// Paid / partly paid / invoiced-with-act invoices are locked (409 INVOICE_LOCKED);
+// pass { asNew: true } to issue another invoice for the same booking.
 router.post("/:bookingId/invoice", requireAuth, requireBookingOwnership, async (req, res) => {
   try {
     const bookingId = parseInt(req.params.bookingId);
     const user = (req as any).user;
-    const { invoicesTable, legalEntitiesTable } = await import("@workspace/db/schema");
-    const {
-      invoiceNumber, date, dueDate, legalEntityId,
-      buyer, items, seller, bookingData,
-    } = req.body;
-
     if (!user.organizationId) {
       return res.status(400).json({ error: "organization_id is required — cannot create an invoice without a tenant" });
     }
-
-    let lineTotals;
-    try {
-      lineTotals = calculateInvoiceTotals(items);
-    } catch (error: any) {
-      return res.status(400).json({ error: error.message });
+    const result = await saveBookingInvoice(pool as any, {
+      orgId: user.organizationId, userId: user.id ?? null, bookingId, body: req.body,
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({
+        error: result.error,
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.lockedInvoiceId ? { lockedInvoiceId: result.lockedInvoiceId } : {}),
+      });
     }
-
-    // Check if invoice already exists for this booking
-    const existing = await db.select({ id: invoicesTable.id })
-      .from(invoicesTable)
-      .where(and(
-        eq(invoicesTable.bookingId, bookingId),
-        eq(invoicesTable.organizationId, user.organizationId),
-      ))
-      .limit(1);
-
-    const payload: any = {
-      organizationId: user.organizationId,
-      invoiceNumber,
-      bookingId,
-      legalEntityId: legalEntityId || null,
-      counterpartyName: buyer?.name || null,
-      counterpartyEdrpou: buyer?.taxCode || null,
-      buyerAddress: buyer?.address || null,
-      buyerVatNumber: buyer?.vatNumber || null,
-      invoiceItems: lineTotals.items,
-      sellerSnapshot: seller || null,
-      amount: lineTotals.total.toFixed(2),
-      taxAmount: lineTotals.taxAmount.toFixed(2),
-      status: "pending",
-      dueDate: dueDate ? new Date(dueDate) : null,
-      createdById: user.id,
-      notes: note || null,
-      updatedAt: new Date(),
-    };
-
-    let saved;
-    if (existing.length > 0) {
-      const [upd] = await db.update(invoicesTable).set(payload)
-        .where(and(
-          eq(invoicesTable.id, existing[0].id),
-          eq(invoicesTable.organizationId, user.organizationId),
-        )).returning();
-      saved = upd;
-    } else {
-      const [ins] = await db.insert(invoicesTable).values(payload).returning();
-      saved = ins;
-    }
-
-    res.json({ id: saved.id, invoiceNumber: saved.invoiceNumber, status: saved.status });
+    res.status(result.created ? 201 : 200).json({ ...result.invoice, created: result.created });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
@@ -2082,9 +2048,12 @@ router.get("/:bookingId/invoice", requireAuth, requireBookingOwnership, async (r
     const { legalEntitiesTable } = await import("@workspace/db/schema");
     let seller: any = null;
 
-    if (legalEntityId) {
+    if (legalEntityId && orgId) {
       const [entity] = await db.select().from(legalEntitiesTable)
-        .where(eq(legalEntitiesTable.id, parseInt(legalEntityId as string))).limit(1);
+        .where(and(
+          eq(legalEntitiesTable.id, parseInt(legalEntityId as string)),
+          eq(legalEntitiesTable.organizationId, orgId),
+        )).limit(1);
       if (entity) seller = entity;
     }
 
@@ -2149,8 +2118,7 @@ router.get("/:bookingId/invoice", requireAuth, requireBookingOwnership, async (r
       : accommodationTotal;
 
     // ── Build line items ────────────────────────────────────────────────────
-    const NON_ACCOMMODATION_TYPES = ["spa", "pool"];
-    const isAccommodation = !unitPropertyType || !NON_ACCOMMODATION_TYPES.includes(unitPropertyType);
+    const isAccommodation = isAccommodationType(unitPropertyType);
     const unitLabel = unit?.name || `Номер ${booking.unitId}`;
     const accommodationLineDesc = isAccommodation
       ? `Послуга проживання — ${unitLabel}`
@@ -2181,9 +2149,11 @@ router.get("/:bookingId/invoice", requireAuth, requireBookingOwnership, async (r
 
     const isSameDay = nights === 0 && booking.checkIn === booking.checkOut;
     const items: any[] = [];
-    const sellerIsVatPayer = seller?.isVatPayer !== false;
-    const accommodationVatRate = sellerIsVatPayer ? 7 : 0;
-    const serviceVatRate = sellerIsVatPayer ? 20 : 0;
+    // FOP / non-VAT sellers issue "без ПДВ"; SPA/pool units are services (20%), not accommodation (7%).
+    const vatPayer = sellerIsVatPayer(seller);
+    const accommodationVat = vatForLine("accommodation", { sellerIsVatPayer: vatPayer, isAccommodation });
+    const serviceVat = vatForLine("service", { sellerIsVatPayer: vatPayer });
+    const touristTaxVat = vatForLine("tourist_tax", { sellerIsVatPayer: vatPayer });
     if (accommodationTotal > 0 || nights > 0) {
       const lineDetail = isSameDay
         ? `${booking.checkIn}${booking.checkinTime ? ` · ${booking.checkinTime}–${booking.checkoutTime || ""}` : ""}`
@@ -2196,7 +2166,7 @@ router.get("/:bookingId/invoice", requireAuth, requireBookingOwnership, async (r
         unit: lineUnit,
         price: pricePerNightPreDiscount,
         discount: accommodationDiscount > 0 ? accommodationDiscount : undefined,
-        vatRate: accommodationVatRate,
+        ...accommodationVat,
         amount: accommodationTotal,
       });
     }
@@ -2212,7 +2182,7 @@ router.get("/:bookingId/invoice", requireAuth, requireBookingOwnership, async (r
         qty,
         unit: a.unit || "шт",
         price,
-        vatRate: serviceVatRate,
+        ...serviceVat,
         amount,
       });
     }
@@ -2229,7 +2199,7 @@ router.get("/:bookingId/invoice", requireAuth, requireBookingOwnership, async (r
         qty,
         unit: "шт",
         price: price || Math.round((amount / qty) * 100) / 100,
-        vatRate: serviceVatRate,
+        ...serviceVat,
         amount,
       });
     }
@@ -2242,14 +2212,33 @@ router.get("/:bookingId/invoice", requireAuth, requireBookingOwnership, async (r
         qty: adults * nights,
         unit: "ос./ніч",
         price: touristTaxRate,
-        vatRate: 0,
+        ...touristTaxVat,
         amount: touristTaxTotal,
       });
     }
 
-    // Generate invoice number: Р-YYYY-BKID
-    const year = new Date().getFullYear();
-    const invoiceNumber = `Р-${year}-${String(bookingId).padStart(4, "0")}`;
+    // Latest saved invoice of this booking (if any) and whether it can still be edited.
+    let savedInvoice: any = null;
+    if (orgId) {
+      const { rows } = await pool.query(
+        `SELECT id, invoice_number, status, paid_amount, amount FROM invoices
+         WHERE organization_id = $1 AND booking_id = $2 AND status <> 'cancelled'
+         ORDER BY id DESC LIMIT 1`,
+        [orgId, bookingId],
+      );
+      if (rows[0]) {
+        const reason = invoiceLockReason(rows[0], await invoiceHasAct(pool as any, orgId, rows[0].id));
+        savedInvoice = {
+          id: rows[0].id, invoiceNumber: rows[0].invoice_number, status: rows[0].status,
+          paidAmount: Number(rows[0].paid_amount || 0), amount: Number(rows[0].amount || 0),
+          locked: Boolean(reason), lockReason: reason,
+        };
+      }
+    }
+    // Real numbers are assigned on save (sequential, per organization and year).
+    const invoiceNumber = savedInvoice && !savedInvoice.locked
+      ? savedInvoice.invoiceNumber
+      : orgId ? await peekInvoiceNumber(pool as any, orgId) : `Р-${new Date().getFullYear()}-0001`;
 
     res.json({
       invoiceNumber,
@@ -2270,8 +2259,10 @@ router.get("/:bookingId/invoice", requireAuth, requireBookingOwnership, async (r
         paidAmount: paid,
         dueAmount: due,
       },
+      savedInvoice,
       seller: seller ? {
         name:          seller.name,
+        isVatPayer:    vatPayer,
         type:          seller.type,
         taxCode:       seller.type === "fop" ? (seller.ipn || seller.edrpou || seller.taxNumber || "") : (seller.edrpou || seller.taxNumber || ""),
         vatNumber:     seller.vatNumber,

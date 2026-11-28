@@ -6,6 +6,8 @@ export type InvoiceLine = {
   price: number;
   discount?: number;
   vatRate: 0 | 7 | 20;
+  /** "Без ПДВ / не є об'єктом ПДВ" (as opposed to a real 0% rate). */
+  vatExempt?: boolean;
   vatAmount: number;
   amount: number;
   totalPrice: number;
@@ -66,6 +68,7 @@ export function calculateInvoiceTotals(input: unknown): InvoiceTotals {
     const computedAmount = Math.max(0, qty * price - discount);
     const amount = roundMoney(toFiniteNumber(line.amount ?? line.totalPrice, computedAmount));
     const vatRate = normalizeVatRate(line.vatRate ?? line.vat_rate);
+    const vatExempt = vatRate === 0 && (line.vatExempt === true || (line.vatRate ?? line.vat_rate) === "exempt");
     const vatAmount = vatRate === 0
       ? 0
       : roundMoney(amount - amount / (1 + vatRate / 100));
@@ -78,6 +81,7 @@ export function calculateInvoiceTotals(input: unknown): InvoiceTotals {
       price: roundMoney(price),
       ...(discount > 0 ? { discount: roundMoney(discount) } : {}),
       vatRate,
+      ...(vatExempt ? { vatExempt: true } : {}),
       vatAmount,
       amount,
       totalPrice: amount,

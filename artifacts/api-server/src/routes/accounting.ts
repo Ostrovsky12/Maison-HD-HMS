@@ -7,6 +7,8 @@ import {
 } from "@workspace/db";
 import { eq, and, desc, asc, ilike, or, sql, ne } from "drizzle-orm";
 import { requireAuth } from "../lib/auth.js";
+import { createActFromInvoice, getDocumentSettings, nextActNumber } from "../lib/act-from-invoice.js";
+import { nextCounterValue } from "../lib/document-numbering.js";
 
 const router = Router();
 
@@ -131,12 +133,16 @@ async function genDocNumber(orgId: number, type: string): Promise<string> {
     credit_note: "КПН", payment_order: "ПД", reconciliation: "ЗВ", expense: "ВН", other: "Д",
   };
   const prefix = prefixes[type] || "Д";
-  const count = await db.execute(sql`
-    SELECT COUNT(*) as cnt FROM accounting_documents 
-    WHERE organization_id = ${orgId} AND doc_type = ${type}::acc_doc_type
-    AND EXTRACT(YEAR FROM doc_date) = ${year}
-  `);
-  const n = parseInt((count.rows[0] as any)?.cnt || "0") + 1;
+  if (type === "act") return nextActNumber(pool as any, orgId, year);
+  // Atomic counter instead of COUNT(*)+1 (duplicates under concurrency / after deletes).
+  const n = await nextCounterValue(pool as any, orgId, `acc_${type}`, year, async () => {
+    const { rows } = await pool.query(
+      `SELECT COUNT(*)::int AS cnt FROM accounting_documents
+       WHERE organization_id = $1 AND doc_type = $2::acc_doc_type AND EXTRACT(YEAR FROM doc_date) = $3::int`,
+      [orgId, type, year],
+    );
+    return Number(rows[0]?.cnt || 0);
+  });
   if (type === "tax_invoice") return `${prefix}-${year}-${String(n).padStart(6, "0")}`;
   return `${prefix}-${year}-${String(n).padStart(4, "0")}`;
 }
@@ -386,240 +392,55 @@ router.get("/invoices", async (req: any, res) => {
 router.post("/documents/from-invoice/:invoiceId", async (req: any, res) => {
   try {
     const orgId = Number(req.user?.organizationId);
-    const userId = req.user?.id;
     const invoiceId = parseInt(req.params.invoiceId);
-    const db_ = db as any;
-
     if (!orgId) return res.status(403).json({ error: "Виберіть тенанта для формування акта" });
     if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
       return res.status(400).json({ error: "Некоректний рахунок" });
     }
-
     const {
       vatMode = "with_vat", adjustedAmount, subject,
       counterpartyOverride, legalEntityIdOverride, invoiceSource = "booking_invoice",
-    } = req.body;
-
+    } = req.body || {};
     if (!["booking_invoice", "accounting_document"].includes(invoiceSource)) {
       return res.status(400).json({ error: "Некоректне джерело рахунку" });
     }
-
-    const invRow = invoiceSource === "accounting_document"
-      ? await db_.$client.query(
-          `SELECT
-             d.id,
-             d.id AS source_doc_id,
-             d.organization_id,
-             d.total_amount AS amount,
-             d.vat_amount AS tax_amount,
-             COALESCE(d.subject, d.description) AS description,
-             d.currency,
-             d.legal_entity_id,
-             d.counterparty_id,
-             d.counterparty_name,
-             d.counterparty_edrpou,
-             cp.legal_address AS buyer_address,
-             cp.vat_number AS buyer_vat_number,
-             d.booking_id
-           FROM accounting_documents d
-           LEFT JOIN counterparties cp
-             ON cp.id = d.counterparty_id AND cp.organization_id = d.organization_id
-           WHERE d.id = $1 AND d.organization_id = $2 AND d.doc_type = 'invoice'
-           LIMIT 1`,
-          [invoiceId, orgId],
-        )
-      : await db_.$client.query(
-          `SELECT i.*
-           FROM invoices i
-           WHERE i.id = $1 AND i.organization_id = $2
-           LIMIT 1`,
-          [invoiceId, orgId],
-        );
-
-    if (!invRow.rows.length) return res.status(404).json({ error: "Рахунок не знайдено" });
-    const inv = invRow.rows[0];
-
-    const sourceTotal = parseFloat(inv.amount || "0");
-    const requestedTotal = adjustedAmount === undefined || adjustedAmount === null || adjustedAmount === ""
-      ? sourceTotal
-      : parseFloat(adjustedAmount);
-    if (!Number.isFinite(sourceTotal) || sourceTotal <= 0) {
-      return res.status(400).json({ error: "Сума акта має бути більшою за нуль" });
-    }
-    if (!Number.isFinite(requestedTotal) || Math.abs(requestedTotal - sourceTotal) > 0.009) {
-      return res.status(400).json({
-        error: "Сума акта повинна відповідати сумі рахунку. Для іншої суми створіть окремий рахунок.",
+    const result = await createActFromInvoice(pool as any, {
+      orgId, userId: req.user?.id ?? null, invoiceId, invoiceSource, vatMode, adjustedAmount, subject,
+      counterpartyOverride, legalEntityIdOverride: legalEntityIdOverride ? Number(legalEntityIdOverride) : null,
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({
+        error: result.error,
+        ...(result.existingActId ? { existingActId: result.existingActId, existingActNumber: result.existingActNumber } : {}),
       });
     }
+    res.json({ document: result.document, items: result.items, legalEntity: result.legalEntity, invoiceRef: result.invoiceRef });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
 
-    const sourceItems = invoiceSource === "accounting_document"
-      ? (await db_.$client.query(
-          `SELECT description, unit, quantity, unit_price, vat_rate, vat_amount, total_price
-           FROM document_items
-           WHERE document_id = $1
-           ORDER BY sort_order, id`,
-          [invoiceId],
-        )).rows
-      : (() => {
-          if (Array.isArray(inv.invoice_items)) return inv.invoice_items;
-          if (typeof inv.invoice_items === "string") {
-            try {
-              const parsed = JSON.parse(inv.invoice_items);
-              return Array.isArray(parsed) ? parsed : [];
-            } catch {
-              return [];
-            }
-          }
-          return [];
-        })();
+// ─── AUTOMATIC DOCUMENT SETTINGS ──────────────────────────────────────────────
+router.get("/settings/documents", async (req: any, res) => {
+  try {
+    const orgId = Number(req.user?.organizationId);
+    if (!orgId) return res.status(403).json({ error: "Виберіть тенанта" });
+    res.json(await getDocumentSettings(pool as any, orgId));
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
 
-    const normalizedItems = sourceItems.map((item: any, index: number) => {
-      const quantity = parseFloat(item.quantity ?? item.qty ?? "1") || 1;
-      const totalPrice = parseFloat(item.total_price ?? item.totalPrice ?? item.amount ?? "0") || 0;
-      const unitPrice = parseFloat(item.unit_price ?? item.unitPrice ?? item.price ?? String(totalPrice / quantity)) || 0;
-      const rawVatRate = String(item.vat_rate ?? item.vatRate ?? (vatMode === "with_vat" ? "20" : "exempt"));
-      const normalizedVatRate = ["20", "7", "0", "exempt"].includes(rawVatRate) ? rawVatRate : "exempt";
-      const numericVatRate = normalizedVatRate === "exempt" ? 0 : parseFloat(normalizedVatRate);
-      const explicitVat = parseFloat(item.vat_amount ?? item.vatAmount);
-      const itemVatAmount = Number.isFinite(explicitVat)
-        ? explicitVat
-        : numericVatRate > 0
-          ? totalPrice - totalPrice / (1 + numericVatRate / 100)
-          : 0;
-      return {
-        description: item.description || item.name || subject || inv.description || "Послуги з проживання",
-        unit: item.unit || "послуга",
-        quantity,
-        unitPrice,
-        vatRate: normalizedVatRate,
-        vatAmount: itemVatAmount,
-        totalPrice,
-        sortOrder: index,
-      };
-    }).filter((item: any) => item.totalPrice > 0);
-
-    const total = sourceTotal;
-    let subtotal: number, vatAmount: number, totalAmount: number;
-
-    if (normalizedItems.length > 0) {
-      totalAmount = normalizedItems.reduce((sum: number, item: any) => sum + item.totalPrice, 0);
-      vatAmount = normalizedItems.reduce((sum: number, item: any) => sum + item.vatAmount, 0);
-      subtotal = totalAmount - vatAmount;
-      if (Math.abs(totalAmount - sourceTotal) > 0.02) {
-        return res.status(400).json({
-          error: "Сума позицій рахунку не відповідає загальній сумі. Виправте рахунок перед формуванням акта.",
-        });
-      }
-    } else if (vatMode === "no_vat") {
-      subtotal = total; vatAmount = 0; totalAmount = total;
-    } else {
-      subtotal = total / 1.2; vatAmount = total - subtotal; totalAmount = total;
+router.put("/settings/documents", async (req: any, res) => {
+  try {
+    const orgId = Number(req.user?.organizationId);
+    if (!orgId) return res.status(403).json({ error: "Виберіть тенанта" });
+    if (!["owner", "manager", "super_admin"].includes(req.user?.role)) {
+      return res.status(403).json({ error: "Змінювати налаштування документів може лише власник або менеджер" });
     }
-
-    // Resolve legal entity — override from dialog or from invoice
-    const resolvedLeId = legalEntityIdOverride || inv.legal_entity_id || null;
-
-    // Verify resolved legal entity belongs to this org
-    if (resolvedLeId) {
-      const leCheck = await db_.$client.query(
-        `SELECT id FROM legal_entities WHERE id = $1 AND organization_id = $2 LIMIT 1`,
-        [resolvedLeId, orgId]
-      );
-      if (!leCheck.rows.length) return res.status(403).json({ error: "Юридична особа не знайдена" });
-    }
-
-    const docNumber = await genDocNumber(orgId, "act");
-
-    // Find or create counterparty — merge data from invoice + user edits
-    const cpName = counterpartyOverride?.name || inv.counterparty_name;
-    const cpEdrpou = counterpartyOverride?.edrpou || inv.counterparty_edrpou;
-    const cpAddress = counterpartyOverride?.address || inv.buyer_address;
-    const cpVatNumber = counterpartyOverride?.vatNumber || inv.buyer_vat_number;
-
-    let cpId: number | null = null;
-    if (cpName) {
-      const existing = await db_.$client.query(
-        `SELECT id FROM counterparties WHERE organization_id = $1 AND (name = $2 OR (edrpou IS NOT NULL AND edrpou = $3)) LIMIT 1`,
-        [orgId, cpName, cpEdrpou || ""]
-      );
-      if (existing.rows.length) {
-        cpId = existing.rows[0].id;
-        // Update with latest data if fields provided
-        await db_.$client.query(
-          `UPDATE counterparties SET
-            name = $1,
-            edrpou = COALESCE($2, edrpou),
-            vat_number = COALESCE($3, vat_number),
-            legal_address = COALESCE($4, legal_address),
-            is_vat_payer = $5,
-            updated_at = NOW()
-           WHERE id = $6`,
-          [cpName, cpEdrpou || null, cpVatNumber || null, cpAddress || null, vatMode === "with_vat", cpId]
-        );
-      } else {
-        const inserted = await db_.$client.query(
-          `INSERT INTO counterparties (organization_id, name, edrpou, vat_number, legal_address, is_vat_payer)
-           VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-          [orgId, cpName, cpEdrpou || null, cpVatNumber || null, cpAddress || null, vatMode === "with_vat"]
-        );
-        cpId = inserted.rows[0].id;
-      }
-    }
-
-    const [doc] = await db.insert(accountingDocumentsTable).values({
-      organizationId: orgId,
-      docType: "act" as any,
-      status: "draft" as any,
-      docNumber,
-      docDate: new Date().toISOString().split("T")[0] as any,
-      legalEntityId: resolvedLeId,
-      counterpartyId: cpId,
-      counterpartyName: cpName || null,
-      counterpartyEdrpou: cpEdrpou || null,
-      subject: subject || inv.description || "Послуги з проживання",
-      currency: inv.currency || "UAH",
-      subtotal: subtotal.toFixed(2),
-      vatAmount: vatAmount.toFixed(2),
-      totalAmount: totalAmount.toFixed(2),
-      bookingId: inv.booking_id || null,
-      parentDocId: invoiceSource === "accounting_document" ? inv.source_doc_id : null,
-      createdById: userId,
-    }).returning();
-
-    const itemsToCreate = normalizedItems.length > 0
-      ? normalizedItems.map((item: any) => ({
-          documentId: doc.id,
-          sortOrder: item.sortOrder,
-          description: item.description,
-          unit: item.unit,
-          quantity: item.quantity.toFixed(3),
-          unitPrice: item.unitPrice.toFixed(2),
-          vatRate: item.vatRate as any,
-          vatAmount: item.vatAmount.toFixed(2),
-          totalPrice: item.totalPrice.toFixed(2),
-        }))
-      : [{
-          documentId: doc.id,
-          sortOrder: 0,
-          description: subject || inv.description || "Послуги з проживання",
-          unit: "послуга",
-          quantity: "1",
-          unitPrice: subtotal.toFixed(2),
-          vatRate: (vatMode === "no_vat" ? "exempt" : "20") as any,
-          vatAmount: vatAmount.toFixed(2),
-          totalPrice: totalAmount.toFixed(2),
-        }];
-    await db.insert(documentItemsTable).values(itemsToCreate);
-
-    // Fetch full doc with items and legal entity
-    const items = await db.select().from(documentItemsTable).where(eq(documentItemsTable.documentId, doc.id));
-    let legalEntity = null;
-    if (doc.legalEntityId) {
-      const [le] = await db.select().from(legalEntitiesTable).where(eq(legalEntitiesTable.id, doc.legalEntityId));
-      legalEntity = le;
-    }
-
-    res.json({ document: doc, items, legalEntity, invoiceRef: inv });
+    const autoActOnCheckout = req.body?.autoActOnCheckout === true;
+    await pool.query(
+      `INSERT INTO org_document_settings (organization_id, auto_act_on_checkout, updated_at) VALUES ($1, $2, NOW())
+       ON CONFLICT (organization_id) DO UPDATE SET auto_act_on_checkout = EXCLUDED.auto_act_on_checkout, updated_at = NOW()`,
+      [orgId, autoActOnCheckout],
+    );
+    res.json({ autoActOnCheckout });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 

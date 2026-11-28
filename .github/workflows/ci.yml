@@ -59,6 +59,14 @@ jobs:
             psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f artifacts/api-server/migrations/002_tenant_isolation.sql
           done
 
+      - name: Pilot migrations are idempotent
+        run: |
+          for f in artifacts/api-server/migrations/*_pilot_*.sql; do
+            for i in 1 2; do
+              psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"
+            done
+          done
+
       - name: Integration tests (real PostgreSQL)
         env:
           BOOKING_DRAFT_DB_TEST: "1"
@@ -75,6 +83,11 @@ jobs:
 
       - name: Build API server
         run: pnpm --filter @workspace/api-server run build
+
+      # Undefined names and wrong-arity calls in api-server are runtime bugs
+      # (e.g. "note is not defined" → 500 on invoice save): always blocking.
+      - name: Typecheck api-server (blocking subset)
+        run: node .github/scripts/api-blocking-typecheck.mjs
 
       # The repository currently has ~800 pre-existing type errors (mostly
       # TS7030 "not all code paths return a value"). Reported, not blocking,
