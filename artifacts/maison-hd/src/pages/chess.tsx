@@ -1,5 +1,5 @@
 import {
-  useState, useMemo, useRef, useEffect, useCallback, memo,
+  useState, useMemo, useRef, useEffect, useCallback,
 } from "react";
 import { AppLayout } from "@/components/layout/app-layout";
 import { Button } from "@/components/ui/button";
@@ -11,14 +11,15 @@ import { BookingDialog } from "@/components/booking/booking-dialog";
 import { GroupBookingWizard } from "@/components/booking/group-booking-wizard";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { format, addDays, subDays, parseISO, differenceInDays, startOfWeek, endOfWeek } from "date-fns";
+import { ToastAction } from "@/components/ui/toast";
+import { format, addDays, subDays, parseISO, differenceInDays, differenceInCalendarDays, startOfWeek, endOfWeek } from "date-fns";
 import { uk } from "date-fns/locale";
 import {
   ChevronLeft, ChevronRight, Plus, Maximize2, Minimize2, Filter, X,
   Layers, Home, BedDouble, TreePine, Building2, Star, Tent, MapPin,
   Calendar, CalendarDays, Search, Loader2, LogIn, LogOut, Banknote,
   Sparkles, Wrench, Lock, Users, Eye, RefreshCw, ZoomIn, ZoomOut,
-  Sun, Moon, AlertCircle, Hammer,
+  Sun, Moon, AlertCircle, Hammer, Phone,
 } from "lucide-react";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -92,12 +93,60 @@ const PROP_ICON: Record<string, any> = {
   glamping: TreePine, camping: MapPin, bungalow: Tent, other: Home,
 };
 
+// ─── Interaction model ────────────────────────────────────────────────────────
+// Pointer-based (mouse + touch + pen). Mouse: drag starts after a 4px move.
+// Touch: long-press (350 ms) starts a drag, a quick tap = click, a swipe scrolls.
+type DragKind = "move" | "resize-l" | "resize-r" | "create" | "tap";
+interface DragState {
+  kind: DragKind;
+  pointerId: number;
+  pointerType: string;
+  startX: number;
+  startY: number;
+  booking?: any;
+  origUnitId: number;
+  origIn: string;
+  origOut: string;
+  anchorIdx: number;
+  active: boolean;
+  timer?: number;
+}
+interface Ghost { bookingId: number | null; unitId: number; checkIn: string; checkOut: string; conflict: boolean }
+interface PendingMove {
+  booking: any;
+  unitId: number;
+  checkIn: string;
+  checkOut: string;
+  price: number | null;
+  priceLoading: boolean;
+  updatePrice: boolean;
+  saving: boolean;
+}
+type CtxMenu =
+  | { x: number; y: number; kind: "booking"; booking: any }
+  | { x: number; y: number; kind: "cell"; unitId: number; date: string }
+  | { x: number; y: number; kind: "block"; block: any };
+
+const AVAIL_H = 18;
+const LONG_PRESS_MS = 350;
+const LOCKED_STATUSES = ["checked_out", "cancelled", "no_show"];
+const HK_NEXT: Record<string, string> = { clean: "dirty", dirty: "in_progress", in_progress: "clean" };
+const HK_LABEL: Record<string, string> = { clean: "Прибрано", dirty: "Брудно", in_progress: "Прибирається" };
+const HK_DOT: Record<string, string> = { clean: "bg-green-400", dirty: "bg-red-400", in_progress: "bg-amber-400" };
+
+const isSameDayBk = (b: any) => b.checkIn === b.checkOut || b.nights === 0;
+const canDragBk = (b: any) => !isSameDayBk(b) && !LOCKED_STATUSES.includes(b.status);
+const canChangeCheckIn = (b: any) => canDragBk(b) && b.status !== "checked_in";
+const nightsOf = (ci: string, co: string) => differenceInCalendarDays(dp(co), dp(ci));
+const bkBalance = (b: any) => Number(b.totalAmount || 0) - Number(b.paidAmount || 0);
+
 // ─── Main Chess Page ──────────────────────────────────────────────────────────
 export default function ChessPage() {
   const { toast } = useToast();
   const gridRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   // ── View state ──
   const [startDate, setStartDate] = useState(() => ds(new Date()));
@@ -115,38 +164,63 @@ export default function ChessPage() {
   const [showFilters, setShowFilters] = useState(false);
   const [overlay, setOverlay] = useState<Overlay>("none");
 
+  // ── Booking search ──
+  const [bkQuery, setBkQuery] = useState("");
+  const [matchIdx, setMatchIdx] = useState(0);
+  const [curMatch, setCurMatch] = useState(0);
+  const [flashId, setFlashId] = useState<number | null>(null);
+  const pendingFocus = useRef<number | null>(null);
+
   // ── Data ──
   const [calData, setCalData] = useState<any>(null);
   const [blocks, setBlocks] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const loadSeq = useRef(0);
 
-  // ── Drag/create ──
-  const drag = useRef<{ unitId: number; start: string; end: string; active: boolean } | null>(null);
-  const [dragVis, setDragVis] = useState<{ unitId: number; start: string; end: string } | null>(null);
+  // ── Drag / create / move ──
+  const drag = useRef<DragState | null>(null);
+  const [ghost, setGhostState] = useState<Ghost | null>(null);
+  const ghostRef = useRef<Ghost | null>(null);
+  const setGhost = (g: Ghost | null | ((prev: Ghost | null) => Ghost | null)) => {
+    ghostRef.current = typeof g === "function" ? g(ghostRef.current) : g;
+    setGhostState(ghostRef.current);
+  };
+  const [dragging, setDragging] = useState(false);
+  const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
 
   // ── Dialogs ──
   const [newBk, setNewBk] = useState<{ open: boolean; unitId?: number; checkIn?: string; checkOut?: string }>({ open: false });
-  const [groupBooking, setGroupBooking] = useState(false);
+  const [groupBooking, setGroupBooking] = useState<{ open: boolean; checkIn?: string }>({ open: false });
   const [detailBk, setDetailBk] = useState<any>(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [showGroups, setShowGroups] = useState(false);
   const [hoveredBk, setHoveredBk] = useState<{ bk: any; x: number; y: number } | null>(null);
+  const [hoverGroup, setHoverGroup] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<CtxMenu | null>(null);
 
   const today = ds(new Date());
+  const modalOpen = !!detailBk || newBk.open || groupBooking.open || showDatePicker || showGroups || !!pendingMove;
 
-  const loadData = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true); else setRefreshing(true);
+  const loadData = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    setRefreshing(true);
     const p = new URLSearchParams({ startDate, days: String(days) });
     if (filterProp !== "all") p.set("propertyId", filterProp);
     if (filterCat !== "all") p.set("category", filterCat);
-    const [calR, blkR] = await Promise.all([
-      apiFetch(`/bookings/calendar?${p}`),
-      apiFetch("/accommodation/blocks"),
-    ]);
-    if (calR.ok) setCalData(await calR.json());
-    if (blkR.ok) { const d = await blkR.json(); setBlocks(d.blocks || []); }
-    setLoading(false); setRefreshing(false);
+    try {
+      const [calR, blkR] = await Promise.all([
+        apiFetch(`/bookings/calendar?${p}`),
+        apiFetch("/accommodation/blocks"),
+      ]);
+      if (seq !== loadSeq.current) return; // a newer request superseded this one
+      if (calR.ok) setCalData(await calR.json());
+      if (blkR.ok) { const d = await blkR.json(); setBlocks(d.blocks || []); }
+    } catch {
+      if (seq === loadSeq.current) toast({ title: "Не вдалося завантажити шахівку", variant: "destructive" });
+    } finally {
+      if (seq === loadSeq.current) { setLoading(false); setRefreshing(false); }
+    }
   }, [startDate, days, filterProp, filterCat]);
 
   useEffect(() => { loadData(); }, [loadData]);
@@ -156,12 +230,16 @@ export default function ChessPage() {
     const el = e.currentTarget;
     if (headerRef.current) headerRef.current.scrollLeft = el.scrollLeft;
     if (sidebarRef.current) sidebarRef.current.scrollTop = el.scrollTop;
+    setCtxMenu(null);
   }, []);
 
   // ── Data derived ──
   const units: any[] = calData?.units || [];
   const bookings: any[] = calData?.bookings || [];
   const dates: string[] = calData?.dates || [];
+  // Positions are relative to the window the loaded data belongs to (not the one being fetched)
+  const baseDate: string = calData?.startDate || startDate;
+  const dayIdx = useCallback((d: string) => differenceInCalendarDays(dp(d), dp(baseDate)), [baseDate]);
 
   const properties = useMemo(() => {
     const m = new Map<string, string>();
@@ -185,6 +263,9 @@ export default function ChessPage() {
     return list;
   }, [units, filterProp, filterCat, filterSearch]);
 
+  const unitById = useMemo(() => new Map(units.map(u => [u.id, u])), [units]);
+
+  // All bookings per unit (used for conflict checks, independent of the status filter)
   const bookingMap = useMemo(() => {
     const m = new Map<number, any[]>();
     bookings.forEach(b => {
@@ -194,6 +275,24 @@ export default function ChessPage() {
     return m;
   }, [bookings]);
 
+  const statusMatches = useCallback((b: any) => {
+    if (filterStatus === "all") return true;
+    if (filterStatus === "debt") return bkBalance(b) > 0;
+    return getStatusFromBooking(b) === filterStatus;
+  }, [filterStatus]);
+
+  const blocksByUnit = useMemo(() => {
+    const m = new Map<number, any[]>();
+    blocks.forEach(bl => {
+      if (!Array.isArray(bl.units_detail)) return;
+      bl.units_detail.forEach((ud: any) => {
+        if (!m.has(ud.id)) m.set(ud.id, []);
+        m.get(ud.id)!.push(bl);
+      });
+    });
+    return m;
+  }, [blocks]);
+
   // Group units: property header → subgroup header → units (matching номерний фонд)
   type Row =
     | { type: "group";    label: string; propId: number }
@@ -202,7 +301,6 @@ export default function ChessPage() {
 
   const rows = useMemo<Row[]>(() => {
     const res: Row[] = [];
-    // Units are already sorted by the API: propertySortOrder → groupSortOrder → unitSortOrder → name
     const sorted = [...filteredUnits].sort((a, b) => {
       if (a.propertySortOrder !== b.propertySortOrder) return (a.propertySortOrder ?? 0) - (b.propertySortOrder ?? 0);
       if (a.propertyId !== b.propertyId) return a.propertyId - b.propertyId;
@@ -211,18 +309,13 @@ export default function ChessPage() {
       if (a.unitSortOrder !== b.unitSortOrder) return (a.unitSortOrder ?? 0) - (b.unitSortOrder ?? 0);
       return a.name.localeCompare(b.name);
     });
-
-    const seenProps   = new Set<number>();
-    // key: `${propId}:${groupId ?? "null"}`
-    const seenGroups  = new Set<string>();
-
+    const seenProps = new Set<number>();
+    const seenGroups = new Set<string>();
     sorted.forEach(u => {
-      // Property header
       if (!seenProps.has(u.propertyId)) {
         seenProps.add(u.propertyId);
         res.push({ type: "group", label: u.propertyName || "Без назви", propId: u.propertyId });
       }
-      // Subgroup header (only when the unit belongs to a named group)
       if (u.unitGroupId != null) {
         const gKey = `${u.propertyId}:${u.unitGroupId}`;
         if (!seenGroups.has(gKey)) {
@@ -235,41 +328,174 @@ export default function ChessPage() {
     return res;
   }, [filteredUnits]);
 
-  // ── Occupancy for heatmap ──
-  const occupancyByDate = useMemo(() => {
-    const m = new Map<string, number>();
-    const total = filteredUnits.length || 1;
-    dates.forEach(d => {
-      const occupied = bookings.filter(b =>
-        filteredUnits.some(u => u.id === b.unitId) &&
-        b.checkIn <= d && b.checkOut > d &&
-        b.status !== "cancelled"
-      ).length;
-      m.set(d, occupied / total);
+  // Vertical layout of rows (for pointer → row hit-testing and scroll-to)
+  const rowLayout = useMemo(() => {
+    let top = 0;
+    return rows.map(row => {
+      const h = row.type === "unit" ? rowH : CAT_H;
+      const item = { row, top, h };
+      top += h;
+      return item;
     });
+  }, [rows, rowH]);
+  const totalH = rowLayout.length ? rowLayout[rowLayout.length - 1].top + rowLayout[rowLayout.length - 1].h : 0;
+  const unitTop = useMemo(() => {
+    const m = new Map<number, number>();
+    rowLayout.forEach(r => { if (r.row.type === "unit") m.set(r.row.unit.id, r.top); });
     return m;
-  }, [dates, bookings, filteredUnits]);
+  }, [rowLayout]);
+
+  // ── Occupancy / availability per date (single pass over bookings) ──
+  const availability = useMemo(() => {
+    const ids = new Set(filteredUnits.map(u => u.id));
+    const occ = new Array(dates.length).fill(0);
+    const mark = (unitId: number, ci: string, co: string, seen: Set<string>) => {
+      const from = Math.max(0, dayIdx(ci));
+      const to = Math.min(dates.length, dayIdx(co));
+      for (let i = from; i < to; i++) {
+        const k = `${unitId}:${i}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        occ[i]++;
+      }
+    };
+    const seen = new Set<string>();
+    bookings.forEach(b => {
+      if (!ids.has(b.unitId) || b.status === "cancelled" || isSameDayBk(b)) return;
+      mark(b.unitId, b.checkIn, b.checkOut, seen);
+    });
+    blocks.forEach(bl => {
+      if (!Array.isArray(bl.units_detail)) return;
+      bl.units_detail.forEach((ud: any) => { if (ids.has(ud.id)) mark(ud.id, bl.start_date, bl.end_date, seen); });
+    });
+    const total = filteredUnits.length;
+    return dates.map((d, i) => ({ date: d, occupied: occ[i], free: Math.max(0, total - occ[i]), pct: total ? occ[i] / total : 0 }));
+  }, [dates, bookings, blocks, filteredUnits, dayIdx]);
+
+  // ── Booking search ──
+  const matches = useMemo(() => {
+    const q = bkQuery.trim().toLowerCase().replace(/^#/, "");
+    if (!q) return [] as any[];
+    const qDigits = q.replace(/\D/g, "");
+    return bookings
+      .filter(b => {
+        if (String(b.id) === q) return true;
+        if ((b.guestName || "").toLowerCase().includes(q)) return true;
+        if ((b.groupName || "").toLowerCase().includes(q)) return true;
+        if (qDigits.length >= 4 && (b.phone || "").replace(/\D/g, "").includes(qDigits)) return true;
+        return false;
+      })
+      .sort((a, b) => (a.checkIn < b.checkIn ? -1 : 1));
+  }, [bookings, bkQuery]);
+  const matchIds = useMemo(() => new Set(matches.map(b => b.id)), [matches]);
+  useEffect(() => { setMatchIdx(0); setCurMatch(0); }, [bkQuery]);
+
+  const scrollToBooking = useCallback((b: any) => {
+    const el = gridRef.current;
+    if (!el) return;
+    const top = unitTop.get(b.unitId);
+    if (top !== undefined) el.scrollTop = Math.max(0, top - el.clientHeight / 3);
+    const idx = Math.max(0, dayIdx(b.checkIn));
+    el.scrollLeft = Math.max(0, idx * dayW - el.clientWidth / 4);
+    setFlashId(b.id);
+    window.setTimeout(() => setFlashId(f => (f === b.id ? null : f)), 2500);
+  }, [unitTop, dayIdx, dayW]);
+
+  const jumpToMatch = async (dir: 1 | -1 = 1) => {
+    if (matches.length) {
+      const i = (matchIdx + (dir === 1 ? 0 : -2) + matches.length * 2) % matches.length;
+      scrollToBooking(matches[i]);
+      setCurMatch(i + 1);
+      setMatchIdx((i + 1) % matches.length);
+      return;
+    }
+    // Not in the loaded window: try a booking number lookup
+    const id = parseInt(bkQuery.trim().replace(/^#/, ""), 10);
+    if (!Number.isFinite(id) || id <= 0) { toast({ title: "Нічого не знайдено у видимому періоді" }); return; }
+    const r = await apiFetch(`/bookings/${id}`);
+    if (!r.ok) { toast({ title: `Бронювання #${id} не знайдено`, variant: "destructive" }); return; }
+    const bk = await r.json();
+    const ci = String(bk.checkIn || bk.check_in || "").slice(0, 10);
+    if (!ci) return;
+    pendingFocus.current = id;
+    setStartDate(ds(subDays(dp(ci), 2)));
+  };
+
+  // After a reload triggered by a search jump, focus the booking
+  useEffect(() => {
+    if (pendingFocus.current == null) return;
+    const b = bookings.find(x => x.id === pendingFocus.current);
+    if (!b) return;
+    pendingFocus.current = null;
+    requestAnimationFrame(() => scrollToBooking(b));
+  }, [bookings, scrollToBooking]);
+
+  // ── Navigation / zoom ──
+  const navigate = useCallback((delta: number) => setStartDate(s => ds(addDays(dp(s), delta))), []);
+  const goToday = useCallback(() => {
+    setStartDate(ds(new Date()));
+    if (gridRef.current) gridRef.current.scrollLeft = 0;
+  }, []);
+  const zoomIn = useCallback(() => setDayW(w => Math.min(MAX_DAY_W, w + 10)), []);
+  const zoomOut = useCallback(() => setDayW(w => Math.max(MIN_DAY_W, w - 10)), []);
+
+  // Ctrl/⌘ + wheel → zoom anchored under the cursor; horizontal wheel at an edge → shift by a week
+  const dayWRef = useRef(dayW);
+  dayWRef.current = dayW;
+  const edgeShiftAt = useRef(0);
+  useEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const rect = el.getBoundingClientRect();
+        const w = dayWRef.current;
+        const xIn = e.clientX - rect.left;
+        const dayAtCursor = (el.scrollLeft + xIn) / w;
+        const next = Math.max(MIN_DAY_W, Math.min(MAX_DAY_W, Math.round(w * (e.deltaY < 0 ? 1.12 : 0.89))));
+        if (next === w) return;
+        setDayW(next);
+        requestAnimationFrame(() => { el.scrollLeft = dayAtCursor * next - xIn; });
+        return;
+      }
+      const dx = e.deltaX || (e.shiftKey ? e.deltaY : 0);
+      if (!dx) return;
+      const max = el.scrollWidth - el.clientWidth;
+      const now = Date.now();
+      if (now - edgeShiftAt.current < 600) return;
+      if (dx > 0 && el.scrollLeft >= max - 1) { edgeShiftAt.current = now; navigate(7); }
+      else if (dx < 0 && el.scrollLeft <= 0) { edgeShiftAt.current = now; navigate(-7); }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [loading, navigate]);
 
   // ── Keyboard shortcuts ──
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key === "ArrowLeft") navigate(-7);
-      if (e.key === "ArrowRight") navigate(7);
-      if (e.key === "t" || e.key === "T") goToday();
-      if (e.key === "+" || e.key === "=") zoomIn();
-      if (e.key === "-") zoomOut();
-      if (e.key === "c" || e.key === "C") setCompact(v => !v);
-      if (e.key === "Escape") { setDetailBk(null); setNewBk({ open: false }); }
+      const t = e.target as HTMLElement | null;
+      if (e.key === "Escape") {
+        if (drag.current) { cancelDrag(); return; }
+        if (ctxMenu) { setCtxMenu(null); return; }
+        if (detailBk) { setDetailBk(null); return; }
+      }
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (modalOpen || document.querySelector("[role='dialog']")) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "ArrowLeft") navigate(e.shiftKey ? -1 : -7);
+      else if (e.key === "ArrowRight") navigate(e.shiftKey ? 1 : 7);
+      else if (e.key === "t" || e.key === "T" || e.key === "е" || e.key === "Е") goToday();
+      else if (e.key === "+" || e.key === "=") zoomIn();
+      else if (e.key === "-") zoomOut();
+      else if (e.key === "c" || e.key === "C" || e.key === "с" || e.key === "С") setCompact(v => !v);
+      else if (e.key === "/") { e.preventDefault(); searchRef.current?.focus(); }
+      else if (e.key === "n" || e.key === "N" || e.key === "т" || e.key === "Т") setNewBk({ open: true });
+      else return;
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [startDate]);
-
-  const navigate = (delta: number) => setStartDate(ds(addDays(dp(startDate), delta)));
-  const goToday = () => setStartDate(ds(new Date()));
-  const zoomIn = () => setDayW(w => Math.min(MAX_DAY_W, w + 10));
-  const zoomOut = () => setDayW(w => Math.max(MIN_DAY_W, w - 10));
+  }, [modalOpen, ctxMenu, detailBk, navigate, goToday, zoomIn, zoomOut]);
 
   // ── Presets ──
   const presets = [
@@ -278,79 +504,302 @@ export default function ChessPage() {
     { label: "60 д", days: 60 },
   ];
 
-  // ── Booking on a unit for a date ──
-  const getBookingAt = (unitId: number, date: string): any | null => {
-    const list = bookingMap.get(unitId) || [];
-    return list.find(b =>
-      // multi-day: spans the date
-      (b.checkIn <= date && b.checkOut > date) ||
-      // same-day SPA/slot: checkIn === checkOut === date
-      (b.checkIn === date && b.checkOut === date)
-    ) || null;
+  // ── Hit-testing & conflicts ──
+  const pointToCell = (clientX: number, clientY: number) => {
+    const el = gridRef.current;
+    if (!el) return { idx: 0, unitId: null as number | null };
+    const rect = el.getBoundingClientRect();
+    const x = clientX - rect.left + el.scrollLeft;
+    const y = clientY - rect.top + el.scrollTop;
+    const idx = Math.floor(x / dayW);
+    let unitId: number | null = null;
+    for (const r of rowLayout) {
+      if (y >= r.top && y < r.top + r.h) { if (r.row.type === "unit") unitId = r.row.unit.id; break; }
+    }
+    return { idx, unitId };
   };
 
-  const getBlockAt = (unitId: number, date: string): any | null => {
-    return blocks.find(bl =>
-      bl.start_date <= date && bl.end_date > date &&
-      Array.isArray(bl.units_detail) && bl.units_detail.some((u: any) => u.id === unitId)
-    ) || null;
-  };
+  const hasConflict = (unitId: number, ci: string, co: string, excludeId: number | null) =>
+    (bookingMap.get(unitId) || []).some(b =>
+      b.id !== excludeId && b.status !== "cancelled" && !isSameDayBk(b) && b.checkIn < co && b.checkOut > ci,
+    ) ||
+    (blocksByUnit.get(unitId) || []).some(bl => bl.start_date < co && bl.end_date > ci);
 
-  // ── Mouse handlers for drag-to-create ──
-  const onCellDown = (unitId: number, date: string, e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    drag.current = { unitId, start: date, end: date, active: true };
-    setDragVis({ unitId, start: date, end: date });
-  };
-  const onCellEnter = (unitId: number, date: string) => {
-    if (!drag.current?.active || drag.current.unitId !== unitId) return;
-    drag.current.end = date;
-    setDragVis({ unitId, start: drag.current.start, end: date });
-  };
-  const onCellUp = (_unitId: number, _date: string) => {
-    if (!drag.current?.active) return;
-    const { unitId: dragUnitId, start, end } = drag.current;
+  const cellIsFree = (unitId: number, date: string) => !hasConflict(unitId, date, ds(addDays(dp(date), 1)), null);
+
+  // ── Pointer handlers ──
+  const cancelDrag = () => {
+    if (drag.current?.timer) window.clearTimeout(drag.current.timer);
     drag.current = null;
-    setDragVis(null);
-    const a = start <= end ? start : end;
-    const b = start <= end ? end : start;
-    setNewBk({ open: true, unitId: dragUnitId, checkIn: a, checkOut: b });
+    setGhost(null);
+    setDragging(false);
   };
+
+  const activateDrag = () => {
+    const d = drag.current;
+    if (!d || d.active) return;
+    d.active = true;
+    setDragging(true);
+    setHoveredBk(null);
+    if (d.pointerType === "touch") navigator.vibrate?.(15);
+    if (d.kind === "create") {
+      const date = dates[d.anchorIdx];
+      setGhost({ bookingId: null, unitId: d.origUnitId, checkIn: date, checkOut: ds(addDays(dp(date), 1)), conflict: false });
+    } else if (d.booking) {
+      setGhost({ bookingId: d.booking.id, unitId: d.origUnitId, checkIn: d.origIn, checkOut: d.origOut, conflict: false });
+    }
+  };
+
+  const beginDrag = (e: React.PointerEvent, init: Omit<DragState, "pointerId" | "pointerType" | "startX" | "startY" | "active">) => {
+    setCtxMenu(null);
+    drag.current = {
+      ...init,
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      startX: e.clientX,
+      startY: e.clientY,
+      active: false,
+    };
+    if (e.pointerType === "touch" && init.kind !== "tap") {
+      drag.current.timer = window.setTimeout(activateDrag, LONG_PRESS_MS);
+    } else if (init.kind === "create") {
+      activateDrag();
+    }
+  };
+
+  const onBarPointerDown = (b: any, kind: DragKind, e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const effective: DragKind = canDragBk(b) ? kind : "tap";
+    beginDrag(e, {
+      kind: effective,
+      booking: b,
+      origUnitId: b.unitId,
+      origIn: b.checkIn,
+      origOut: b.checkOut,
+      anchorIdx: pointToCell(e.clientX, e.clientY).idx,
+    });
+  };
+
+  const onRowPointerDown = (unitId: number, e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    const { idx } = pointToCell(e.clientX, e.clientY);
+    const date = dates[idx];
+    if (!date || !cellIsFree(unitId, date)) return;
+    beginDrag(e, { kind: "create", origUnitId: unitId, origIn: date, origOut: date, anchorIdx: idx });
+  };
+
+  // Latest-closure handlers for window listeners
+  const handlers = useRef({ move: (_e: PointerEvent) => {}, up: (_e: PointerEvent) => {} });
+  handlers.current.move = (e: PointerEvent) => {
+    const d = drag.current;
+    if (!d || e.pointerId !== d.pointerId) return;
+    const dist = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
+    if (!d.active) {
+      if (d.pointerType === "touch") { if (dist > 8) cancelDrag(); return; }
+      if (d.kind === "tap" || dist < 4) return;
+      activateDrag();
+    }
+    const { idx, unitId } = pointToCell(e.clientX, e.clientY);
+    if (d.kind === "create") {
+      const a = Math.min(d.anchorIdx, idx), z = Math.max(d.anchorIdx, idx);
+      const ci = dates[Math.max(0, a)] || dates[0];
+      const co = ds(addDays(dp(dates[Math.min(dates.length - 1, z)] || ci), 1));
+      setGhost({ bookingId: null, unitId: d.origUnitId, checkIn: ci, checkOut: co, conflict: hasConflict(d.origUnitId, ci, co, null) });
+      return;
+    }
+    const b = d.booking;
+    const delta = idx - d.anchorIdx;
+    let ci = d.origIn, co = d.origOut, target = d.origUnitId;
+    if (d.kind === "move") {
+      if (unitId != null) target = unitId;
+      if (canChangeCheckIn(b)) {
+        ci = ds(addDays(dp(d.origIn), delta));
+        co = ds(addDays(dp(d.origOut), delta));
+      }
+    } else if (d.kind === "resize-r") {
+      co = ds(addDays(dp(d.origOut), delta));
+      if (co <= ci) co = ds(addDays(dp(ci), 1));
+    } else if (d.kind === "resize-l") {
+      ci = ds(addDays(dp(d.origIn), delta));
+      if (ci >= co) ci = ds(subDays(dp(co), 1));
+    }
+    setGhost(g => (g && g.unitId === target && g.checkIn === ci && g.checkOut === co)
+      ? g
+      : { bookingId: b.id, unitId: target, checkIn: ci, checkOut: co, conflict: hasConflict(target, ci, co, b.id) });
+  };
+  handlers.current.up = (e: PointerEvent) => {
+    const d = drag.current;
+    if (!d || e.pointerId !== d.pointerId) return;
+    if (d.timer) window.clearTimeout(d.timer);
+    const g = ghostRef.current;
+    drag.current = null;
+    setDragging(false);
+    setGhost(null);
+
+    if (!d.active) {
+      // Plain click / tap
+      if (d.booking) { setDetailBk(d.booking); setHoveredBk(null); }
+      else if (d.kind === "create") {
+        const date = dates[d.anchorIdx];
+        setNewBk({ open: true, unitId: d.origUnitId, checkIn: date, checkOut: ds(addDays(dp(date), 1)) });
+      }
+      return;
+    }
+    if (!g) return;
+    if (d.kind === "create") {
+      if (g.conflict) { toast({ title: "Ці дати вже зайняті", variant: "destructive" }); return; }
+      setNewBk({ open: true, unitId: g.unitId, checkIn: g.checkIn, checkOut: g.checkOut });
+      return;
+    }
+    const b = d.booking;
+    if (g.unitId === b.unitId && g.checkIn === b.checkIn && g.checkOut === b.checkOut) return;
+    if (g.conflict) {
+      toast({ title: "Номер зайнятий на ці дати", description: "Оберіть інший номер або період", variant: "destructive" });
+      return;
+    }
+    openMoveConfirm(b, g.unitId, g.checkIn, g.checkOut);
+  };
+
   useEffect(() => {
-    const up = () => { if (drag.current) { drag.current.active = false; drag.current = null; setDragVis(null); } };
-    window.addEventListener("mouseup", up);
-    return () => window.removeEventListener("mouseup", up);
+    const mv = (e: PointerEvent) => handlers.current.move(e);
+    const up = (e: PointerEvent) => handlers.current.up(e);
+    const cancel = (e: PointerEvent) => { if (drag.current && e.pointerId === drag.current.pointerId) cancelDrag(); };
+    // While a touch drag is active, stop the browser from scrolling the grid
+    const tm = (e: TouchEvent) => { if (drag.current?.active) e.preventDefault(); };
+    window.addEventListener("pointermove", mv);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("touchmove", tm, { passive: false });
+    return () => {
+      window.removeEventListener("pointermove", mv);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("touchmove", tm);
+    };
   }, []);
 
-  const isCellDrag = (uid: number, date: string) => {
-    if (!dragVis || dragVis.unitId !== uid) return false;
-    const a = dragVis.start <= dragVis.end ? dragVis.start : dragVis.end;
-    const b = dragVis.start <= dragVis.end ? dragVis.end : dragVis.start;
-    return date >= a && date <= b;
+  // Close context menu on outside click
+  const ctxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onDown = (e: PointerEvent) => { if (!ctxRef.current?.contains(e.target as Node)) setCtxMenu(null); };
+    const close = () => setCtxMenu(null);
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("resize", close);
+    return () => { window.removeEventListener("pointerdown", onDown); window.removeEventListener("resize", close); };
+  }, [ctxMenu]);
+
+  // ── Move / resize confirmation ──
+  const openMoveConfirm = async (b: any, unitId: number, checkIn: string, checkOut: string) => {
+    const nightsChanged = nightsOf(checkIn, checkOut) !== nightsOf(b.checkIn, b.checkOut);
+    setPendingMove({ booking: b, unitId, checkIn, checkOut, price: null, priceLoading: true, updatePrice: nightsChanged, saving: false });
+    try {
+      const r = await apiFetch(`/bookings/pricing-preview?${new URLSearchParams({ unitId: String(unitId), checkIn, checkOut })}`);
+      const j = r.ok ? await r.json() : null;
+      const price = j && Number.isFinite(Number(j.totalAmount)) ? Number(j.totalAmount) : null;
+      setPendingMove(p => p && p.booking.id === b.id ? { ...p, price, priceLoading: false, updatePrice: p.updatePrice && price !== null } : p);
+    } catch {
+      setPendingMove(p => p && p.booking.id === b.id ? { ...p, priceLoading: false, updatePrice: false } : p);
+    }
+  };
+
+  const putBooking = async (id: number, body: any) => {
+    const r = await apiFetch(`/bookings/${id}`, { method: "PUT", body: JSON.stringify(body) });
+    if (!r.ok) {
+      const j = await r.json().catch(() => ({}));
+      throw new Error(j.message || j.error || `Помилка ${r.status}`);
+    }
+    return r.json();
+  };
+
+  const confirmMove = async () => {
+    const pm = pendingMove;
+    if (!pm) return;
+    const b = pm.booking;
+    setPendingMove({ ...pm, saving: true });
+    const body: any = { unitId: pm.unitId, checkIn: pm.checkIn, checkOut: pm.checkOut };
+    const priceChanged = pm.updatePrice && pm.price !== null && pm.price !== Number(b.totalAmount);
+    if (priceChanged) body.totalAmount = pm.price;
+    try {
+      await putBooking(b.id, body);
+      setPendingMove(null);
+      loadData();
+      const undo = async () => {
+        try {
+          const back: any = { unitId: b.unitId, checkIn: b.checkIn, checkOut: b.checkOut };
+          if (priceChanged) back.totalAmount = Number(b.totalAmount);
+          await putBooking(b.id, back);
+          toast({ title: "Зміну скасовано" });
+        } catch (err: any) {
+          toast({ title: "Не вдалося відмінити", description: err.message, variant: "destructive" });
+        }
+        loadData();
+      };
+      const toUnit = unitById.get(pm.unitId)?.name || "";
+      toast({
+        title: "Бронювання оновлено ✓",
+        description: `${toUnit} · ${format(dp(pm.checkIn), "d MMM", { locale: uk })} → ${format(dp(pm.checkOut), "d MMM", { locale: uk })}`,
+        action: <ToastAction altText="Відмінити" onClick={undo}>Відмінити</ToastAction>,
+      });
+    } catch (err: any) {
+      setPendingMove(p => p ? { ...p, saving: false } : p);
+      toast({ title: "Не вдалося перемістити", description: err.message, variant: "destructive" });
+    }
   };
 
   // ── Quick actions ──
   const doCheckin = async (id: number) => {
-    await apiFetch(`/bookings/${id}/checkin`, { method: "POST" });
-    toast({ title: "Check-in виконано ✓" }); loadData(true); setDetailBk(null);
+    const r = await apiFetch(`/bookings/${id}/checkin`, { method: "POST" });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); toast({ title: "Check-in не виконано", description: j.message || j.error, variant: "destructive" }); return; }
+    toast({ title: "Check-in виконано ✓" }); loadData(); setDetailBk(null);
   };
   const doCheckout = async (id: number) => {
-    await apiFetch(`/bookings/${id}/checkout`, { method: "POST" });
-    toast({ title: "Check-out виконано ✓" }); loadData(true); setDetailBk(null);
+    const r = await apiFetch(`/bookings/${id}/checkout`, { method: "POST" });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); toast({ title: "Check-out не виконано", description: j.message || j.error, variant: "destructive" }); return; }
+    toast({ title: "Check-out виконано ✓" }); loadData(); setDetailBk(null);
   };
   const doCancel = async (id: number) => {
     if (!confirm("Скасувати бронювання?")) return;
     await apiFetch(`/bookings/${id}/cancel`, { method: "POST", body: JSON.stringify({ reason: "" }) });
-    toast({ title: "Скасовано", variant: "destructive" }); loadData(true); setDetailBk(null);
+    toast({ title: "Скасовано", variant: "destructive" }); loadData(); setDetailBk(null);
   };
   const doPayment = async (id: number, amount: number, payMethod?: string, viaRegister?: boolean) => {
     await apiFetch(`/console/booking/${id}/payment`, { method: "POST", body: JSON.stringify({ amount, method: payMethod || "cash", viaRegister: viaRegister || false }) });
     const label = payMethod === "card" ? "Картка" : "Готівка";
     const reg = viaRegister ? " (через касу)" : "";
-    toast({ title: `Оплата ${fmtMoney(amount)} ₴ зарахована — ${label}${reg}` }); loadData(true); setDetailBk(null);
+    toast({ title: `Оплата ${fmtMoney(amount)} ₴ зарахована — ${label}${reg}` }); loadData(); setDetailBk(null);
+  };
+  const createBlock = async (unitId: number, date: string, blockType: "renovation" | "other") => {
+    const r = await apiFetch("/accommodation/blocks", {
+      method: "POST",
+      body: JSON.stringify({
+        title: blockType === "renovation" ? "Ремонт" : "Блокування",
+        blockType, unitIds: [unitId], startDate: date, endDate: ds(addDays(dp(date), 1)),
+      }),
+    });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); toast({ title: "Не вдалося заблокувати", description: j.error || j.message, variant: "destructive" }); return; }
+    toast({ title: "Номер заблоковано на ніч ✓" }); loadData();
+  };
+  const removeBlock = async (bl: any) => {
+    if (!confirm(`Зняти блокування «${bl.title || "Блок"}»?`)) return;
+    const r = await apiFetch(`/accommodation/blocks/${bl.id}`, { method: "DELETE" });
+    if (!r.ok) { toast({ title: "Не вдалося зняти блокування", variant: "destructive" }); return; }
+    toast({ title: "Блокування знято ✓" }); loadData();
+  };
+  const cycleHousekeeping = async (u: any) => {
+    const next = HK_NEXT[u.housekeepingStatus || "clean"] || "clean";
+    const prev = u.housekeepingStatus;
+    const patch = (status: string) => setCalData((cd: any) => cd ? { ...cd, units: cd.units.map((x: any) => x.id === u.id ? { ...x, housekeepingStatus: status } : x) } : cd);
+    patch(next);
+    const r = await apiFetch("/housekeeping/unit-statuses", { method: "PATCH", body: JSON.stringify({ unitId: u.id, housekeepingStatus: next }) });
+    if (!r.ok) { patch(prev); toast({ title: "Не вдалося змінити статус прибирання", variant: "destructive" }); return; }
+    toast({ title: `${u.name}: ${HK_LABEL[next]}` });
   };
 
   const totalW = dates.length * dayW;
+  const todayIdx = dayIdx(today);
+  const nowFrac = (() => { const n = new Date(); return (n.getHours() + n.getMinutes() / 60) / 24; })();
 
   if (loading) return (
     <AppLayout>
@@ -360,6 +809,19 @@ export default function ChessPage() {
     </AppLayout>
   );
 
+  // Geometry of a multi-day bar (split-cell: check-in = right 40%, check-out = left 40%)
+  const barGeom = (ci: string, co: string) => {
+    const si = dayIdx(ci), ei = dayIdx(co);
+    if (ei <= 0 || si >= dates.length) return null;
+    const overflow = si < 0, underflow = ei > dates.length;
+    const left = overflow ? 1 : si * dayW + Math.round(dayW * 0.6) + 1;
+    const right = underflow ? dates.length * dayW - 1 : ei * dayW + Math.round(dayW * 0.4) - 1;
+    if (right <= left) return null;
+    return { left, width: Math.max(2, right - left), overflow, underflow };
+  };
+
+  const statusOptions = Object.entries(STATUS_DEF).filter(([k]) => !["owner", "blocked", "maintenance", "cancelled"].includes(k));
+
   return (
     <AppLayout>
       <div className="flex flex-col h-[calc(100vh-0px)] overflow-hidden bg-white">
@@ -368,9 +830,9 @@ export default function ChessPage() {
         <div className="flex-shrink-0 bg-white border-b border-gray-200 px-3 py-2">
           <div className="flex items-center gap-1.5 flex-wrap">
             {/* Navigate */}
-            <button onClick={() => navigate(-days)} className="p-1.5 rounded-lg hover:bg-gray-100"><ChevronLeft className="h-4 w-4" /></button>
-            <button onClick={goToday} className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-gray-300 hover:bg-gray-50">Сьогодні</button>
-            <button onClick={() => navigate(days)} className="p-1.5 rounded-lg hover:bg-gray-100"><ChevronRight className="h-4 w-4" /></button>
+            <button onClick={() => navigate(-days)} className="p-1.5 rounded-lg hover:bg-gray-100" title="Назад (←)"><ChevronLeft className="h-4 w-4" /></button>
+            <button onClick={goToday} className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-gray-300 hover:bg-gray-50" title="Сьогодні (T)">Сьогодні</button>
+            <button onClick={() => navigate(days)} className="p-1.5 rounded-lg hover:bg-gray-100" title="Вперед (→)"><ChevronRight className="h-4 w-4" /></button>
 
             {/* Date display */}
             <button onClick={() => setShowDatePicker(true)} className="flex items-center gap-1 px-2.5 py-1 text-sm font-semibold text-gray-700 rounded-lg hover:bg-gray-50">
@@ -393,27 +855,44 @@ export default function ChessPage() {
             <div className="h-5 w-px bg-gray-200 mx-0.5" />
 
             {/* Zoom */}
-            <button onClick={zoomOut} className="p-1.5 rounded-lg hover:bg-gray-100" title="Zoom out (-)"><ZoomOut className="h-4 w-4" /></button>
+            <button onClick={zoomOut} className="p-1.5 rounded-lg hover:bg-gray-100" title="Зменшити (- або Ctrl+колесо)"><ZoomOut className="h-4 w-4" /></button>
             <span className="text-xs text-gray-400 w-7 text-center">{dayW}px</span>
-            <button onClick={zoomIn} className="p-1.5 rounded-lg hover:bg-gray-100" title="Zoom in (+)"><ZoomIn className="h-4 w-4" /></button>
+            <button onClick={zoomIn} className="p-1.5 rounded-lg hover:bg-gray-100" title="Збільшити (+ або Ctrl+колесо)"><ZoomIn className="h-4 w-4" /></button>
 
             <div className="h-5 w-px bg-gray-200 mx-0.5" />
 
             {/* Row density */}
             <div className="flex gap-0.5">
               {(["compact","normal","extended"] as const).map(m => (
-                <button key={m} onClick={() => setRowMode(m)}
+                <button key={m} onClick={() => { setRowMode(m); setCompact(false); }}
                   className={`px-2 py-1 text-xs rounded-md transition ${rowMode === m && !compact ? "bg-gray-700 text-white" : "text-gray-500 hover:bg-gray-100"}`}>
                   {m === "compact" ? "S" : m === "normal" ? "M" : "L"}
                 </button>
               ))}
             </div>
 
+            {/* Booking search */}
+            <div className="relative">
+              <Search className="absolute left-2 top-1.5 h-3.5 w-3.5 text-gray-400" />
+              <Input ref={searchRef} className="pl-7 pr-12 h-7 text-xs w-52" placeholder="Гість, телефон, #бронь  ( / )"
+                value={bkQuery}
+                onChange={e => setBkQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === "Enter") { e.preventDefault(); jumpToMatch(e.shiftKey ? -1 : 1); }
+                  if (e.key === "Escape") { setBkQuery(""); (e.target as HTMLInputElement).blur(); }
+                }} />
+              {bkQuery && (
+                <span className="absolute right-2 top-1.5 text-[10px] text-gray-400 tabular-nums">
+                  {matches.length ? (curMatch ? `${curMatch}/${matches.length}` : `${matches.length}`) : "0"}
+                </span>
+              )}
+            </div>
+
             {/* Filters */}
             <button onClick={() => setShowFilters(v => !v)}
               className={`flex items-center gap-1 px-2 py-1 text-xs rounded-lg transition ${showFilters ? "bg-blue-50 text-blue-700" : "text-gray-500 hover:bg-gray-100"}`}>
               <Filter className="h-3.5 w-3.5" /> Фільтри
-              {(filterProp !== "all" || filterCat !== "all" || filterStatus !== "all") && (
+              {(filterProp !== "all" || filterCat !== "all" || filterStatus !== "all" || filterSearch) && (
                 <span className="bg-blue-600 text-white text-[9px] rounded-full px-1">!</span>
               )}
             </button>
@@ -438,15 +917,15 @@ export default function ChessPage() {
             </Select>
 
             {/* Refresh */}
-            <button onClick={() => loadData(true)} className="p-1.5 rounded-lg hover:bg-gray-100 ml-auto">
+            <button onClick={() => loadData()} className="p-1.5 rounded-lg hover:bg-gray-100 ml-auto" title="Оновити">
               <RefreshCw className={`h-4 w-4 text-gray-400 ${refreshing ? "animate-spin" : ""}`} />
             </button>
 
             {/* Add booking */}
-            <Button size="sm" className="h-7 text-xs bg-blue-600 hover:bg-blue-700" onClick={() => setNewBk({ open: true })}>
+            <Button size="sm" className="h-7 text-xs bg-blue-600 hover:bg-blue-700" onClick={() => setNewBk({ open: true })} title="Нове бронювання (N)">
               <Plus className="h-3.5 w-3.5 mr-1" /> Бронювання
             </Button>
-            <Button size="sm" variant="outline" className="h-7 text-xs border-violet-200 text-violet-700 hover:bg-violet-50" onClick={() => setGroupBooking(true)}>
+            <Button size="sm" variant="outline" className="h-7 text-xs border-violet-200 text-violet-700 hover:bg-violet-50" onClick={() => setGroupBooking({ open: true })}>
               <Users className="h-3.5 w-3.5 mr-1" /> Групове
             </Button>
           </div>
@@ -472,7 +951,15 @@ export default function ChessPage() {
                   {categories.map(c => <SelectItem key={c} value={c} className="text-xs">{c}</SelectItem>)}
                 </SelectContent>
               </Select>
-              {(filterProp !== "all" || filterCat !== "all" || filterSearch) && (
+              <Select value={filterStatus} onValueChange={setFilterStatus}>
+                <SelectTrigger className="h-7 w-40 text-xs"><SelectValue placeholder="Статус" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all" className="text-xs">Всі статуси</SelectItem>
+                  <SelectItem value="debt" className="text-xs">З боргом</SelectItem>
+                  {statusOptions.map(([k, def]) => <SelectItem key={k} value={k} className="text-xs">{def.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {(filterProp !== "all" || filterCat !== "all" || filterStatus !== "all" || filterSearch) && (
                 <button onClick={() => { setFilterProp("all"); setFilterCat("all"); setFilterStatus("all"); setFilterSearch(""); }}
                   className="text-xs text-red-500 hover:text-red-700 flex items-center gap-1">
                   <X className="h-3 w-3" /> Скинути
@@ -483,8 +970,8 @@ export default function ChessPage() {
           )}
         </div>
 
-        {/* ─── BOOKING HOVER TOOLTIP ──────────────────────────────────── */}
-        {hoveredBk && (() => {
+        {/* ─── BOOKING HOVER CARD ─────────────────────────────────────── */}
+        {hoveredBk && !dragging && !ctxMenu && (() => {
           const { bk, x, y } = hoveredBk;
           const status = getStatusFromBooking(bk);
           const def = STATUS_DEF[status] || STATUS_DEF.confirmed;
@@ -493,46 +980,41 @@ export default function ChessPage() {
           const balance = total - paid;
           const uah = (n: number) => new Intl.NumberFormat("uk-UA", { style: "currency", currency: "UAH", maximumFractionDigits: 0 }).format(n);
           const fmt = (s: string) => format(parseISO(s), "d MMM", { locale: uk });
-          const tooltipW = 220;
-          const tooltipH = 140;
+          const tooltipW = 232;
+          const tooltipH = 190;
           const left = x + 14 + tooltipW > window.innerWidth ? x - tooltipW - 8 : x + 14;
           const top  = y + 14 + tooltipH > window.innerHeight ? y - tooltipH - 8 : y + 14;
           return (
-            <div
-              className="fixed z-[9999] pointer-events-none"
-              style={{ left, top }}
-            >
+            <div className="fixed z-[9999] pointer-events-none" style={{ left, top }}>
               <div className="bg-white border border-gray-200 rounded-xl shadow-xl w-56 overflow-hidden">
-                {/* Status stripe */}
                 <div className={`px-3 py-2 flex items-center gap-2 ${def.bg}`}>
                   <span className={`text-[11px] font-bold ${def.text}`}>{def.label}</span>
                   <span className={`text-[11px] ${def.text} opacity-80 ml-auto`}>#{bk.id}</span>
                 </div>
                 <div className="px-3 py-2.5 space-y-1.5">
-                  {/* Guest */}
                   <p className="text-sm font-semibold text-gray-800 truncate">{bk.guestName || "—"}</p>
-                  {/* Dates / time */}
-                  {(bk.checkIn === bk.checkOut || bk.nights === 0) ? (
+                  {bk.groupBookingId && (
+                    <p className="text-[11px] text-violet-600 font-medium flex items-center gap-1"><Users className="h-3 w-3" /> Групове{bk.groupName ? `: ${bk.groupName}` : ""}</p>
+                  )}
+                  {isSameDayBk(bk) ? (
                     <div className="space-y-0.5 text-xs text-gray-500">
                       <div className="font-medium text-gray-700">{fmt(bk.checkIn)}</div>
                       {bk.checkinTime && (
                         <div className="flex items-center gap-1">
-                          <span className="text-indigo-500 font-semibold tabular-nums">
-                            {bk.checkinTime} – {bk.checkoutTime || "—"}
-                          </span>
+                          <span className="text-indigo-500 font-semibold tabular-nums">{bk.checkinTime} – {bk.checkoutTime || "—"}</span>
                           <span className="ml-auto bg-indigo-50 text-indigo-600 text-[9px] font-bold px-1.5 py-0.5 rounded-full">SPA / slot</span>
                         </div>
                       )}
                     </div>
                   ) : (
-                  <div className="flex items-center gap-1 text-xs text-gray-500">
-                    <span>{fmt(bk.checkIn)}</span>
-                    <span className="text-gray-300">→</span>
-                    <span>{fmt(bk.checkOut)}</span>
-                    <span className="ml-auto text-gray-400">{bk.nights}н</span>
-                  </div>
+                    <div className="flex items-center gap-1 text-xs text-gray-500">
+                      <span>{fmt(bk.checkIn)}</span>
+                      <span className="text-gray-300">→</span>
+                      <span>{fmt(bk.checkOut)}</span>
+                      <span className="ml-auto text-gray-400">{bk.nights}н · {bk.guestsCount || 1} гост.</span>
+                    </div>
                   )}
-                  {/* Amount */}
+                  {bk.phone && <div className="text-xs text-gray-500 tabular-nums">{bk.phone}</div>}
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-gray-500">Сума</span>
                     <span className="font-semibold text-gray-800">{uah(total)}</span>
@@ -549,6 +1031,9 @@ export default function ChessPage() {
                       <span className="font-semibold text-red-500">{uah(balance)}</span>
                     </div>
                   )}
+                  {canDragBk(bk) && (
+                    <p className="text-[10px] text-gray-400 pt-1 border-t border-gray-100">Тягніть, щоб перемістити · краї — змінити дати · ПКМ — меню</p>
+                  )}
                 </div>
               </div>
             </div>
@@ -561,11 +1046,16 @@ export default function ChessPage() {
           {/* Sticky left sidebar */}
           <div className="flex-shrink-0 z-20" style={{ width: SIDEBAR_W }}>
             {/* Corner */}
-            <div className="bg-gray-50 border-b border-r border-gray-200 flex items-end px-2 pb-2" style={{ height: HEADER_H }}>
-              <span className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Номер</span>
+            <div className="bg-gray-50 border-b border-r border-gray-200 flex flex-col" style={{ height: HEADER_H + AVAIL_H }}>
+              <div className="flex-1 flex items-end px-2 pb-2">
+                <span className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Номер</span>
+              </div>
+              <div className="flex items-center px-2 border-t border-gray-200 text-[9px] font-semibold text-gray-400 uppercase tracking-wider" style={{ height: AVAIL_H }}>
+                Вільно
+              </div>
             </div>
             {/* Unit names — scrollable vertically but synced */}
-            <div ref={sidebarRef} className="overflow-hidden border-r border-gray-200 bg-white" style={{ height: `calc(100% - ${HEADER_H}px)` }}>
+            <div ref={sidebarRef} className="overflow-hidden border-r border-gray-200 bg-white" style={{ height: `calc(100% - ${HEADER_H + AVAIL_H}px)` }}>
               {rows.map((row, i) => {
                 if (row.type === "group") {
                   return (
@@ -582,11 +1072,20 @@ export default function ChessPage() {
                   );
                 }
                 const u = row.unit;
+                const hk = u.housekeepingStatus as string | null;
+                const isGhostRow = ghost && ghost.unitId === u.id;
                 return (
-                  <div key={i} className="flex items-center gap-1 px-2 border-b border-gray-100 hover:bg-blue-50/30 transition-colors cursor-default" style={{ height: rowH }}>
+                  <div key={i}
+                    className={`flex items-center gap-1 px-2 border-b border-gray-100 transition-colors cursor-default
+                      ${isGhostRow ? (ghost!.conflict ? "bg-red-50" : "bg-blue-50") : overlay === "housekeeping" && hk === "dirty" ? "bg-red-50/60" : overlay === "housekeeping" && hk === "in_progress" ? "bg-amber-50/60" : "hover:bg-blue-50/30"}`}
+                    style={{ height: rowH }}
+                    title={[u.name, u.category, u.maxCapacity ? `до ${u.maxCapacity} гост.` : null].filter(Boolean).join(" · ")}>
                     <p className="text-xs font-semibold text-gray-800 truncate leading-tight flex-1 min-w-0">{u.name}</p>
-                    {overlay === "housekeeping" && (
-                      <div className={`w-2 h-2 rounded-full flex-shrink-0 ${u.housekeepingStatus === "clean" ? "bg-green-400" : u.housekeepingStatus === "dirty" ? "bg-red-400" : u.housekeepingStatus === "in_progress" ? "bg-amber-400" : "bg-gray-300"}`} title={u.housekeepingStatus} />
+                    {hk && (
+                      <button type="button"
+                        onClick={() => cycleHousekeeping(u)}
+                        className={`flex-shrink-0 rounded-full ring-offset-1 hover:ring-2 hover:ring-gray-300 ${HK_DOT[hk] || "bg-gray-300"} ${overlay === "housekeeping" ? "w-2.5 h-2.5" : "w-2 h-2 opacity-70"}`}
+                        title={`${HK_LABEL[hk] || hk} — клік, щоб змінити`} />
                     )}
                   </div>
                 );
@@ -596,13 +1095,13 @@ export default function ChessPage() {
 
           {/* Scrollable grid area */}
           <div className="flex-1 overflow-hidden flex flex-col">
-            {/* Date header */}
-            <div ref={headerRef} className="overflow-hidden flex-shrink-0 border-b border-gray-200 bg-gray-50" style={{ height: HEADER_H }}>
-              <div className="flex" style={{ width: totalW }}>
+            {/* Date header + availability row */}
+            <div ref={headerRef} className="overflow-hidden flex-shrink-0 border-b border-gray-200 bg-gray-50" style={{ height: HEADER_H + AVAIL_H }}>
+              <div className="flex" style={{ width: totalW, height: HEADER_H }}>
                 {dates.map((d, i) => {
                   const isToday = d === today;
                   const isWeekend = [0, 6].includes(dp(d).getDay());
-                  const occ = overlay === "heatmap" ? (occupancyByDate.get(d) || 0) : 0;
+                  const occ = overlay === "heatmap" ? (availability[i]?.pct || 0) : 0;
                   const isMonthStart = dp(d).getDate() === 1 || i === 0;
                   return (
                     <div key={d} className={`flex-shrink-0 flex flex-col items-center justify-end pb-2 border-r border-gray-200 transition-colors relative ${isWeekend && !isToday ? "bg-rose-50/30" : ""}`}
@@ -621,116 +1120,113 @@ export default function ChessPage() {
                   );
                 })}
               </div>
+              <div className="flex border-t border-gray-200" style={{ width: totalW, height: AVAIL_H }}>
+                {availability.map(a => {
+                  const cls = a.free === 0 ? "bg-red-100 text-red-700" : a.pct >= 0.8 ? "bg-amber-50 text-amber-700" : "text-emerald-700";
+                  return (
+                    <div key={a.date} className={`flex-shrink-0 flex items-center justify-center border-r border-gray-200 text-[10px] font-semibold tabular-nums ${cls}`}
+                      style={{ width: dayW }}
+                      title={`${format(dp(a.date), "d MMMM", { locale: uk })}: вільно ${a.free} з ${filteredUnits.length}, завантаження ${Math.round(a.pct * 100)}%`}>
+                      {dayW >= 52 ? `${a.free} · ${Math.round(a.pct * 100)}%` : a.free}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Grid body */}
             <div ref={gridRef} className="flex-1 overflow-auto" onScroll={onGridScroll}>
-              <div style={{ width: totalW, position: "relative" }}>
-                {rows.map((row, ri) => {
-                  if (row.type === "group") {
+              <div className={`select-none ${dragging ? "cursor-grabbing" : ""}`} style={{ width: totalW, height: totalH, position: "relative" }}>
+                {/* Background columns: weekends, today, heatmap */}
+                <div className="absolute inset-0 flex pointer-events-none">
+                  {dates.map((d, i) => {
+                    const isToday = d === today;
+                    const isWeekend = [0, 6].includes(dp(d).getDay());
+                    const occPct = overlay === "heatmap" ? (availability[i]?.pct || 0) : 0;
                     return (
-                      <div key={ri} className="flex bg-gray-100 border-b border-gray-200" style={{ height: CAT_H, width: totalW }}>
-                        <div className="flex items-center px-2 w-full" />
-                      </div>
+                      <div key={d} className={`flex-shrink-0 h-full border-r border-gray-100 ${isToday ? "bg-blue-50/40" : isWeekend ? "bg-rose-50/25" : ""}`}
+                        style={{ width: dayW, background: occPct > 0 ? `rgba(239,68,68,${occPct * 0.18})` : undefined }} />
                     );
-                  }
-                  if (row.type === "subgroup") {
+                  })}
+                </div>
+                {/* Current-time line */}
+                {todayIdx >= 0 && todayIdx < dates.length && (
+                  <div className="absolute top-0 bottom-0 w-px bg-blue-500/70 z-[15] pointer-events-none" style={{ left: todayIdx * dayW + Math.round(dayW * nowFrac) }} />
+                )}
+
+                {rowLayout.map(({ row, top, h }, ri) => {
+                  if (row.type !== "unit") {
                     return (
-                      <div key={ri} className="flex bg-gray-50 border-b border-gray-200" style={{ height: CAT_H, width: totalW }}>
-                        <div className="flex items-center px-2 w-full" />
-                      </div>
+                      <div key={ri} className={`absolute left-0 border-b border-gray-200 ${row.type === "group" ? "bg-gray-100" : "bg-gray-50"}`}
+                        style={{ top, height: h, width: totalW }} />
                     );
                   }
                   const u = row.unit;
-                  const unitBookings = bookingMap.get(u.id) || [];
+                  const unitBookings = (bookingMap.get(u.id) || []).filter(statusMatches);
+                  const unitBlocks = blocksByUnit.get(u.id) || [];
+                  const hk = u.housekeepingStatus;
 
                   return (
-                    <div key={ri} className="relative border-b border-gray-100 hover:bg-blue-50/20 group"
-                      style={{ height: rowH }}>
-                      {/* Day cells */}
-                      <div className="flex h-full absolute inset-0" style={{ width: totalW }}>
-                        {dates.map(d => {
-                          const isToday = d === today;
-                          const isWeekend = [0, 6].includes(dp(d).getDay());
-                          const isDrag = isCellDrag(u.id, d);
-                          const block = getBlockAt(u.id, d);
-                          const bk = getBookingAt(u.id, d);
-                          const occPct = overlay === "heatmap" ? (occupancyByDate.get(d) || 0) : 0;
-                          return (
-                            <div key={d}
-                              className={`flex-shrink-0 h-full border-r border-gray-100 cursor-cell select-none relative transition-colors ${isToday ? "bg-blue-50/40" : isWeekend ? "bg-rose-50/25" : ""} ${isDrag ? "bg-blue-100" : ""}`}
-                              style={{ width: dayW }}
-                              onMouseDown={!bk && !block ? (e) => onCellDown(u.id, d, e) : undefined}
-                              onMouseEnter={() => onCellEnter(u.id, d)}
-                              onMouseUp={() => onCellUp(u.id, d)}
-                            >
-                              {overlay === "heatmap" && occPct > 0 && !bk && (
-                                <div className="absolute inset-0" style={{ background: `rgba(239,68,68,${occPct * 0.25})` }} />
-                              )}
-                              {overlay === "maintenance" && block?.block_type === "renovation" && (
-                                <div className="absolute inset-0 opacity-30" style={{ backgroundImage: "repeating-linear-gradient(45deg,#f97316 0,#f97316 2px,transparent 0,transparent 50%)", backgroundSize: "8px 8px" }} />
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      {/* Booking blocks rendered as absolute positioned bars */}
+                    <div key={ri}
+                      className={`absolute left-0 border-b border-gray-100 hover:bg-blue-50/20 cursor-cell ${overlay === "housekeeping" && hk === "dirty" ? "bg-red-50/40" : overlay === "housekeeping" && hk === "in_progress" ? "bg-amber-50/40" : ""}`}
+                      style={{ top, height: h, width: totalW, touchAction: "pan-x pan-y" }}
+                      onPointerDown={(e) => onRowPointerDown(u.id, e)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        const { idx } = pointToCell(e.clientX, e.clientY);
+                        const date = dates[idx];
+                        if (date && cellIsFree(u.id, date)) setCtxMenu({ x: e.clientX, y: e.clientY, kind: "cell", unitId: u.id, date });
+                      }}
+                    >
                       {unitBookings.map(b => {
-                        const endDateStr = ds(addDays(dp(startDate), days));
-                        const isSameDay = b.checkIn === b.checkOut || b.nights === 0;
                         const status = getStatusFromBooking(b);
                         const def = STATUS_DEF[status] || STATUS_DEF.confirmed;
                         const paid = overlay === "payment";
                         const paymentBg = paid ? (b.paymentStatus === "paid" ? "bg-emerald-500" : b.paymentStatus === "partial" ? "bg-orange-400" : "bg-red-400") : "";
+                        const isDragSource = ghost?.bookingId === b.id;
+                        const isGroupHover = !!hoverGroup && b.groupBookingId === hoverGroup;
+                        const highlight = flashId === b.id
+                          ? "ring-4 ring-yellow-400 animate-pulse z-[16]"
+                          : matchIds.has(b.id) ? "ring-2 ring-yellow-400 z-[14]"
+                          : isGroupHover ? "ring-2 ring-violet-500 ring-offset-1 z-[14]" : "";
+                        const commonHandlers = {
+                          onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); setHoveredBk(null); setCtxMenu({ x: e.clientX, y: e.clientY, kind: "booking", booking: b }); },
+                          onMouseEnter: (e: React.MouseEvent) => { if (!drag.current?.active) setHoveredBk({ bk: b, x: e.clientX, y: e.clientY }); if (b.groupBookingId) setHoverGroup(b.groupBookingId); },
+                          onMouseMove: (e: React.MouseEvent) => setHoveredBk(hv => hv ? { ...hv, x: e.clientX, y: e.clientY } : null),
+                          onMouseLeave: () => { setHoveredBk(null); setHoverGroup(null); },
+                        };
 
                         // ── Same-day (SPA/джакузі/басейн) ──────────────────
-                        if (isSameDay) {
-                          const dateIdx = dates.indexOf(b.checkIn);
-                          if (dateIdx === -1) return null;
-
-                          // Time-based sub-cell positioning
+                        if (isSameDayBk(b)) {
+                          const dateIdx = dayIdx(b.checkIn);
+                          if (dateIdx < 0 || dateIdx >= dates.length) return null;
                           const parseHHMM = (t: string | null) => {
                             if (!t) return null;
-                            const [h, m] = t.split(":").map(Number);
-                            return (h + m / 60) / 24; // 0–1 fraction of day
+                            const [hh, mm] = t.split(":").map(Number);
+                            return (hh + mm / 60) / 24;
                           };
                           const tIn  = parseHHMM(b.checkinTime);
                           const tOut = parseHHMM(b.checkoutTime);
                           const hasValidTime = tIn !== null && tOut !== null && tOut > tIn;
-
                           const cellLeft = dateIdx * dayW;
-                          const barLeft = hasValidTime
-                            ? cellLeft + Math.round(dayW * tIn!) + 1
-                            : cellLeft + 2;
-                          const barRight = hasValidTime
-                            ? cellLeft + Math.round(dayW * tOut!) - 1
-                            : cellLeft + dayW - 2;
+                          const barLeft = hasValidTime ? cellLeft + Math.round(dayW * tIn!) + 1 : cellLeft + 2;
+                          const barRight = hasValidTime ? cellLeft + Math.round(dayW * tOut!) - 1 : cellLeft + dayW - 2;
                           const barWidth = Math.max(4, barRight - barLeft);
-
                           return (
                             <div key={b.id}
-                              className={`absolute rounded-md border cursor-pointer select-none overflow-hidden flex items-center transition-all hover:brightness-90 hover:shadow-md z-10
-                                ${paid ? paymentBg + " text-white border-transparent" : `${def.bg} ${def.text} ${def.border}`}
-                                ${b.status === "cancelled" ? "opacity-50" : ""}`}
+                              className={`absolute rounded-md border cursor-pointer select-none overflow-hidden flex items-center transition-shadow hover:brightness-90 hover:shadow-md z-10
+                                ${paid ? paymentBg + " text-white border-transparent" : `${def.bg} ${def.text} ${def.border}`} ${highlight}`}
                               style={{ left: barLeft, width: barWidth, top: 2, bottom: 2 }}
-                              onMouseDown={(e) => e.stopPropagation()}
-                              onClick={(e) => { e.stopPropagation(); setDetailBk(b); setHoveredBk(null); }}
-                              onMouseEnter={(e) => setHoveredBk({ bk: b, x: e.clientX, y: e.clientY })}
-                              onMouseMove={(e) => setHoveredBk(h => h ? { ...h, x: e.clientX, y: e.clientY } : null)}
-                              onMouseLeave={() => setHoveredBk(null)}
+                              onPointerDown={(e) => onBarPointerDown(b, "tap", e)}
+                              {...commonHandlers}
                             >
                               {barWidth > 20 && (
                                 <div className="flex flex-col justify-center px-1.5 min-w-0 w-full leading-tight">
                                   {barWidth > 36 && b.checkinTime && (
-                                    <span className="text-[9px] opacity-80 font-medium tabular-nums">
-                                      {b.checkinTime}–{b.checkoutTime}
-                                    </span>
+                                    <span className="text-[9px] opacity-80 font-medium tabular-nums">{b.checkinTime}–{b.checkoutTime}</span>
                                   )}
                                   {barWidth > 48 && (
-                                    <span className="text-[10px] font-bold truncate">
-                                      {b.guestName?.split(" ")[0] || "—"}
-                                    </span>
+                                    <span className="text-[10px] font-bold truncate">{b.guestName?.split(" ")[0] || "—"}</span>
                                   )}
                                 </div>
                               )}
@@ -739,124 +1235,102 @@ export default function ChessPage() {
                         }
 
                         // ── Multi-day bookings ───────────────────────────────
-                        const bStart = b.checkIn > startDate ? b.checkIn : startDate;
-                        const bEnd = b.checkOut < endDateStr ? b.checkOut : endDateStr;
-                        if (bStart >= bEnd) return null;
-                        const startIdx = dates.indexOf(bStart);
-                        const endIdx = dates.indexOf(bEnd);
-                        if (startIdx === -1) return null;
-                        const w = (endIdx === -1 ? dates.length : endIdx) - startIdx;
-                        if (w <= 0) return null;
-
-                        const isOverflow = b.checkIn < startDate;
-                        const isUnderflow = b.checkOut > endDateStr;
-
-                        // Split-cell positioning: check-in = right 40%, check-out = left 40%
-                        const barLeft = isOverflow
-                          ? startIdx * dayW + 1
-                          : startIdx * dayW + Math.round(dayW * 0.6) + 1;
-                        const barRight = (isUnderflow || endIdx === -1)
-                          ? (startIdx + w) * dayW - 1
-                          : endIdx * dayW + Math.round(dayW * 0.4) - 1;
-                        const barWidth = Math.max(2, barRight - barLeft);
+                        const geo = barGeom(b.checkIn, b.checkOut);
+                        if (!geo) return null;
+                        const { left: barLeft, width: barWidth, overflow: isOverflow, underflow: isUnderflow } = geo;
+                        const draggable = canDragBk(b);
+                        const resizableL = canChangeCheckIn(b) && !isOverflow && barWidth > 24;
+                        const resizableR = draggable && !isUnderflow && barWidth > 24;
+                        const balance = bkBalance(b);
 
                         return (
                           <div key={b.id}
-                            className={`absolute top-1 bottom-1 rounded-md border cursor-pointer select-none overflow-hidden flex items-center transition-all hover:brightness-90 hover:shadow-md z-10
+                            className={`absolute top-1 bottom-1 rounded-md border select-none overflow-hidden flex items-center transition-shadow hover:brightness-95 hover:shadow-md z-10
+                              ${draggable ? "cursor-grab" : "cursor-pointer"}
                               ${paid ? paymentBg + " text-white border-transparent" : `${def.bg} ${def.text} ${def.border}`}
-                              ${b.status === "cancelled" ? "opacity-50" : ""}
-                              ${isOverflow ? "rounded-l-none" : ""} ${isUnderflow ? "rounded-r-none" : ""}`}
-                            style={{ left: barLeft, width: barWidth }}
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onClick={(e) => { e.stopPropagation(); setDetailBk(b); setHoveredBk(null); }}
-                            onMouseEnter={(e) => setHoveredBk({ bk: b, x: e.clientX, y: e.clientY })}
-                            onMouseMove={(e) => setHoveredBk(h => h ? { ...h, x: e.clientX, y: e.clientY } : null)}
-                            onMouseLeave={() => setHoveredBk(null)}
+                              ${isDragSource ? "opacity-40" : ""}
+                              ${isOverflow ? "rounded-l-none" : ""} ${isUnderflow ? "rounded-r-none" : ""} ${highlight}`}
+                            style={{ left: barLeft, width: barWidth, touchAction: dragging ? "none" : "pan-x pan-y" }}
+                            onPointerDown={(e) => onBarPointerDown(b, "move", e)}
+                            {...commonHandlers}
                           >
-                            {/* Striped pattern for blocked/maintenance */}
                             {(def.pattern === "striped" || def.pattern === "cancelled") && (
                               <div className="absolute inset-0 opacity-20"
                                 style={{ backgroundImage: def.pattern === "cancelled" ? "repeating-linear-gradient(-45deg,#ef4444 0,#ef4444 2px,transparent 0,transparent 8px)" : "repeating-linear-gradient(45deg,rgba(0,0,0,0.3) 0,rgba(0,0,0,0.3) 2px,transparent 0,transparent 8px)", backgroundSize: "8px 8px" }} />
                             )}
+                            {/* Group marker */}
+                            {b.groupBookingId && <div className="absolute left-0 top-0 bottom-0 w-1 bg-violet-600/80" />}
+                            {/* Debt marker */}
+                            {balance > 0 && b.status === "checked_in" && <div className="absolute right-0 top-0 w-0 h-0 border-t-[7px] border-l-[7px] border-t-red-600 border-l-transparent" title="Є борг" />}
 
-                            {/* Today indicator */}
-                            {b.checkIn <= today && b.checkOut > today && (
-                              <div className="absolute top-0 bottom-0" style={{ left: dates.indexOf(today) * dayW - barLeft, width: 2, background: "rgba(0,0,0,0.3)" }} />
-                            )}
-
-                            {/* Content */}
                             {barWidth > 30 && (
-                              <div className="flex items-center gap-1 px-1.5 min-w-0 w-full">
+                              <div className="flex items-center gap-1 px-1.5 min-w-0 w-full pointer-events-none">
                                 {barWidth > 42 && (
                                   <span className="text-[11px] font-semibold truncate leading-tight flex-1">
                                     {b.guestName?.split(" ")[0] || "—"}
                                     {barWidth > 80 && b.guestName?.split(" ")[1] ? ` ${b.guestName.split(" ")[1][0]}.` : ""}
                                   </span>
                                 )}
-                                {barWidth > 120 && (
-                                  <span className="text-[9px] opacity-60 flex-shrink-0">{b.nights}н</span>
-                                )}
+                                {barWidth > 120 && <span className="text-[9px] opacity-60 flex-shrink-0">{b.nights}н</span>}
+                              </div>
+                            )}
+                            {barWidth <= 30 && (
+                              <div className="w-full h-full flex items-center justify-center pointer-events-none">
+                                <div className="w-1.5 h-1.5 rounded-full bg-current opacity-70" />
                               </div>
                             )}
 
-                            {/* Status dot */}
-                            {barWidth <= 30 && (
-                              <div className="w-full h-full flex items-center justify-center">
-                                <div className="w-1.5 h-1.5 rounded-full bg-current opacity-70" />
-                              </div>
+                            {/* Resize handles */}
+                            {resizableL && (
+                              <div className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-black/15"
+                                onPointerDown={(e) => onBarPointerDown(b, "resize-l", e)} />
+                            )}
+                            {resizableR && (
+                              <div className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-black/15"
+                                onPointerDown={(e) => onBarPointerDown(b, "resize-r", e)} />
                             )}
                           </div>
                         );
                       })}
 
                       {/* Block bars */}
-                      {blocks.map(bl => {
-                        if (!Array.isArray(bl.units_detail) || !bl.units_detail.some((ud: any) => ud.id === u.id)) return null;
-                        const bStart = bl.start_date > startDate ? bl.start_date : startDate;
-                        const endDate = ds(addDays(dp(startDate), days));
-                        const bEnd = bl.end_date < endDate ? bl.end_date : endDate;
-                        if (bStart >= bEnd) return null;
-                        const startIdx = dates.indexOf(bStart);
-                        const endIdx = dates.indexOf(bEnd);
-                        if (startIdx === -1) return null;
-                        const w = (endIdx === -1 ? dates.length : endIdx) - startIdx;
-                        if (w <= 0) return null;
-                        const statusKey = bl.block_type === "renovation" ? "maintenance" : bl.block_type === "owner_stay" ? "owner" : "blocked";
+                      {unitBlocks.map(bl => {
+                        const geo = barGeom(bl.start_date, bl.end_date);
+                        if (!geo) return null;
+                        const statusKey = bl.block_type === "renovation" || bl.block_type === "maintenance" ? "maintenance" : bl.block_type === "owner_stay" ? "owner" : "blocked";
                         const def = STATUS_DEF[statusKey];
                         return (
                           <div key={`bl-${bl.id}`}
-                            className={`absolute top-1 bottom-1 rounded-md border flex items-center overflow-hidden opacity-80 z-10 cursor-default ${def.bg} ${def.text} ${def.border}`}
-                            style={{ left: startIdx * dayW + 2, width: w * dayW - 4 }}>
+                            className={`absolute top-1 bottom-1 rounded-md border flex items-center overflow-hidden opacity-80 z-10 cursor-context-menu ${def.bg} ${def.text} ${def.border}`}
+                            style={{ left: geo.left, width: geo.width }}
+                            title={`${bl.title || def.label}${bl.reason ? ` — ${bl.reason}` : ""} · ПКМ — зняти`}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setCtxMenu({ x: e.clientX, y: e.clientY, kind: "block", block: bl }); }}>
                             <div className="absolute inset-0 opacity-20"
                               style={{ backgroundImage: "repeating-linear-gradient(45deg,rgba(0,0,0,0.4) 0,rgba(0,0,0,0.4) 2px,transparent 0,transparent 8px)", backgroundSize: "8px 8px" }} />
-                            {w * dayW > 50 && (
-                              <span className="px-1.5 text-[9px] font-bold uppercase tracking-wide truncate z-10">
-                                {def.label}
-                              </span>
+                            {geo.width > 50 && (
+                              <span className="px-1.5 text-[9px] font-bold uppercase tracking-wide truncate z-10">{bl.title || def.label}</span>
                             )}
                           </div>
                         );
                       })}
 
-                      {/* Drag preview — split-cell: start=right 40%, end=left 40% */}
-                      {dragVis && dragVis.unitId === u.id && (() => {
-                        const a = dragVis.start <= dragVis.end ? dragVis.start : dragVis.end;
-                        const b = dragVis.start <= dragVis.end ? dragVis.end : dragVis.start;
-                        const si = dates.indexOf(a);
-                        const ei = dates.indexOf(b);
-                        if (si === -1) return null;
-                        const nights = (ei === -1 ? dates.length : ei) - si;
-                        const dragLeft = si * dayW + Math.round(dayW * 0.6) + 1;
-                        const dragRight = ei === -1
-                          ? dates.length * dayW - 1
-                          : si === ei
-                            ? si * dayW + dayW - 1
-                            : ei * dayW + Math.round(dayW * 0.4) - 1;
-                        const dragWidth = Math.max(4, dragRight - dragLeft);
+                      {/* Drag / create ghost */}
+                      {ghost && ghost.unitId === u.id && (() => {
+                        const geo = barGeom(ghost.checkIn, ghost.checkOut);
+                        if (!geo) return null;
+                        const n = nightsOf(ghost.checkIn, ghost.checkOut);
                         return (
-                          <div className="absolute top-1 bottom-1 rounded-md bg-blue-300 border-2 border-blue-500 border-dashed z-20 pointer-events-none opacity-70 flex items-center justify-center"
-                            style={{ left: dragLeft, width: dragWidth }}>
-                            {dragWidth > 20 && <span className="text-[10px] text-blue-800 font-bold">{Math.max(1, nights)}н</span>}
+                          <div className={`absolute top-1 bottom-1 rounded-md border-2 border-dashed z-20 pointer-events-none flex items-center justify-center gap-1 shadow-lg
+                              ${ghost.conflict ? "bg-red-200/80 border-red-500 text-red-800" : "bg-blue-200/80 border-blue-500 text-blue-800"}`}
+                            style={{ left: geo.left, width: geo.width }}>
+                            {geo.width > 24 && (
+                              <span className="text-[10px] font-bold truncate px-1">
+                                {ghost.conflict ? "Зайнято" : geo.width > 110
+                                  ? `${format(dp(ghost.checkIn), "d MMM", { locale: uk })} → ${format(dp(ghost.checkOut), "d MMM", { locale: uk })} · ${n}н`
+                                  : `${n}н`}
+                              </span>
+                            )}
                           </div>
                         );
                       })()}
@@ -871,15 +1345,141 @@ export default function ChessPage() {
         {/* ─── Status legend ──────────────────────────────────────────── */}
         <div className="flex-shrink-0 border-t border-gray-200 bg-gray-50 px-3 py-1.5 flex items-center gap-2 overflow-x-auto">
           <span className="text-[10px] text-gray-400 font-medium mr-1 flex-shrink-0">Статуси:</span>
-          {Object.entries(STATUS_DEF).filter(([k]) => !["owner","blocked","maintenance"].includes(k)).map(([key, def]) => (
-            <div key={key} className="flex items-center gap-1 flex-shrink-0">
+          {statusOptions.map(([key, def]) => (
+            <button key={key} type="button"
+              onClick={() => setFilterStatus(s => s === key ? "all" : key)}
+              className={`flex items-center gap-1 flex-shrink-0 rounded px-1 ${filterStatus === key ? "bg-white ring-1 ring-blue-400" : "hover:bg-white"}`}
+              title="Клік — показати лише цей статус">
               <div className={`w-3 h-3 rounded-sm ${def.bg} border ${def.border} flex-shrink-0`} />
               <span className="text-[10px] text-gray-500">{def.label}</span>
-            </div>
+            </button>
           ))}
-          <span className="text-[10px] text-gray-300 ml-2">· T=сьогодні · ←→=перемотка · +/-=зум · C=компакт</span>
+          <div className="flex items-center gap-1 flex-shrink-0 ml-1">
+            <div className="w-1 h-3 bg-violet-600 rounded-sm" />
+            <span className="text-[10px] text-gray-500">Групове</span>
+          </div>
+          <span className="text-[10px] text-gray-300 ml-2 flex-shrink-0">· Тягніть бронь — перемістити · краї — дати · ПКМ — меню · T сьогодні · ←→ тиждень (Shift — день) · Ctrl+колесо зум · / пошук · N нова</span>
         </div>
       </div>
+
+      {/* ─── CONTEXT MENU ───────────────────────────────────────────────── */}
+      {ctxMenu && (() => {
+        const W = 220;
+        const left = Math.min(ctxMenu.x, window.innerWidth - W - 8);
+        const top = Math.min(ctxMenu.y, window.innerHeight - 260);
+        const Item = ({ icon: Icon, label, onClick, danger, disabled }: any) => (
+          <button type="button" disabled={disabled}
+            onClick={() => { setCtxMenu(null); onClick(); }}
+            className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left disabled:opacity-40 ${danger ? "text-red-600 hover:bg-red-50" : "text-gray-700 hover:bg-gray-100"}`}>
+            <Icon className="h-3.5 w-3.5 flex-shrink-0" /> {label}
+          </button>
+        );
+        let content: React.ReactNode = null;
+        if (ctxMenu.kind === "booking") {
+          const b = ctxMenu.booking;
+          const canIn = ["pending", "confirmed"].includes(b.status) && b.checkIn <= today;
+          const canOut = b.status === "checked_in";
+          const canCancel = !["checked_in", "checked_out", "cancelled"].includes(b.status);
+          content = (<>
+            <div className="px-3 py-1.5 border-b border-gray-100">
+              <p className="text-xs font-semibold text-gray-800 truncate">{b.guestName}</p>
+              <p className="text-[10px] text-gray-400">#{b.id} · {format(dp(b.checkIn), "d MMM", { locale: uk })} → {format(dp(b.checkOut), "d MMM", { locale: uk })}</p>
+            </div>
+            <Item icon={Eye} label="Відкрити картку" onClick={() => setDetailBk(b)} />
+            {canIn && <Item icon={LogIn} label="Check-in" onClick={() => doCheckin(b.id)} />}
+            {canOut && <Item icon={LogOut} label="Check-out" onClick={() => doCheckout(b.id)} />}
+            {bkBalance(b) > 0 && <Item icon={Banknote} label={`Прийняти оплату (${fmtMoney(bkBalance(b))} ₴)`} onClick={() => setDetailBk(b)} />}
+            {b.phone && <Item icon={Phone} label="Скопіювати телефон" onClick={() => { navigator.clipboard?.writeText(b.phone); toast({ title: "Телефон скопійовано" }); }} />}
+            {b.groupBookingId && <Item icon={Users} label="Показати всю групу" onClick={() => { setBkQuery(b.groupName || b.guestName || ""); }} />}
+            {canCancel && <Item icon={X} label="Скасувати бронювання" danger onClick={() => doCancel(b.id)} />}
+          </>);
+        } else if (ctxMenu.kind === "cell") {
+          const { unitId, date } = ctxMenu;
+          const unit = unitById.get(unitId);
+          content = (<>
+            <div className="px-3 py-1.5 border-b border-gray-100">
+              <p className="text-xs font-semibold text-gray-800 truncate">{unit?.name}</p>
+              <p className="text-[10px] text-gray-400">{format(dp(date), "EEEE, d MMMM", { locale: uk })}</p>
+            </div>
+            <Item icon={Plus} label="Нове бронювання" onClick={() => setNewBk({ open: true, unitId, checkIn: date, checkOut: ds(addDays(dp(date), 1)) })} />
+            <Item icon={Users} label="Групове бронювання з цієї дати" onClick={() => setGroupBooking({ open: true, checkIn: date })} />
+            <Item icon={Hammer} label="Заблокувати на ніч (ремонт)" onClick={() => createBlock(unitId, date, "renovation")} />
+            <Item icon={Lock} label="Заблокувати на ніч (інше)" onClick={() => createBlock(unitId, date, "other")} />
+          </>);
+        } else {
+          const bl = ctxMenu.block;
+          content = (<>
+            <div className="px-3 py-1.5 border-b border-gray-100">
+              <p className="text-xs font-semibold text-gray-800 truncate">{bl.title || "Блокування"}</p>
+              <p className="text-[10px] text-gray-400">{format(dp(bl.start_date), "d MMM", { locale: uk })} → {format(dp(bl.end_date), "d MMM", { locale: uk })}</p>
+            </div>
+            <Item icon={X} label="Зняти блокування" danger onClick={() => removeBlock(bl)} />
+          </>);
+        }
+        return (
+          <div ref={ctxRef} className="fixed z-[10000] bg-white border border-gray-200 rounded-xl shadow-2xl py-1 overflow-hidden"
+            style={{ left, top, width: W }}
+            onContextMenu={e => e.preventDefault()}>
+            {content}
+          </div>
+        );
+      })()}
+
+      {/* ─── MOVE / RESIZE CONFIRMATION ─────────────────────────────────── */}
+      <Dialog open={!!pendingMove} onOpenChange={(o) => { if (!o && !pendingMove?.saving) setPendingMove(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Змінити бронювання #{pendingMove?.booking.id}</DialogTitle></DialogHeader>
+          {pendingMove && (() => {
+            const b = pendingMove.booking;
+            const fromUnit = unitById.get(b.unitId)?.name || `#${b.unitId}`;
+            const toUnit = unitById.get(pendingMove.unitId)?.name || `#${pendingMove.unitId}`;
+            const nOld = nightsOf(b.checkIn, b.checkOut);
+            const nNew = nightsOf(pendingMove.checkIn, pendingMove.checkOut);
+            const f = (s: string) => format(dp(s), "d MMM yyyy", { locale: uk });
+            const priceDiffers = pendingMove.price !== null && pendingMove.price !== Number(b.totalAmount);
+            return (
+              <div className="space-y-3 text-sm">
+                <p className="font-semibold text-gray-800">{b.guestName}</p>
+                <div className="grid grid-cols-[auto_1fr_1fr] gap-x-3 gap-y-1 text-xs">
+                  <span />
+                  <span className="text-gray-400 font-semibold uppercase text-[10px]">Було</span>
+                  <span className="text-blue-600 font-semibold uppercase text-[10px]">Стане</span>
+                  <span className="text-gray-500">Номер</span>
+                  <span>{fromUnit}</span>
+                  <span className={toUnit !== fromUnit ? "font-semibold text-blue-700" : ""}>{toUnit}</span>
+                  <span className="text-gray-500">Заїзд</span>
+                  <span>{f(b.checkIn)}</span>
+                  <span className={pendingMove.checkIn !== b.checkIn ? "font-semibold text-blue-700" : ""}>{f(pendingMove.checkIn)}</span>
+                  <span className="text-gray-500">Виїзд</span>
+                  <span>{f(b.checkOut)}</span>
+                  <span className={pendingMove.checkOut !== b.checkOut ? "font-semibold text-blue-700" : ""}>{f(pendingMove.checkOut)}</span>
+                  <span className="text-gray-500">Ночей</span>
+                  <span>{nOld}</span>
+                  <span className={nNew !== nOld ? "font-semibold text-blue-700" : ""}>{nNew}</span>
+                  <span className="text-gray-500">Сума</span>
+                  <span>{fmtMoney(Number(b.totalAmount))} ₴</span>
+                  <span>{pendingMove.priceLoading ? <Loader2 className="h-3 w-3 animate-spin inline" /> : pendingMove.price !== null ? `${fmtMoney(pendingMove.price)} ₴ за тарифом` : "—"}</span>
+                </div>
+                {priceDiffers && (
+                  <label className="flex items-start gap-2 text-xs bg-amber-50 border border-amber-200 rounded-lg p-2 cursor-pointer">
+                    <input type="checkbox" className="mt-0.5" checked={pendingMove.updatePrice}
+                      onChange={e => setPendingMove(p => p ? { ...p, updatePrice: e.target.checked } : p)} />
+                    <span>Перерахувати суму за тарифом: <b>{fmtMoney(pendingMove.price!)} ₴</b> замість {fmtMoney(Number(b.totalAmount))} ₴
+                      {Number(b.paidAmount) > 0 && <span className="block text-amber-700">Уже оплачено {fmtMoney(Number(b.paidAmount))} ₴</span>}
+                    </span>
+                  </label>
+                )}
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button variant="outline" size="sm" disabled={pendingMove.saving} onClick={() => setPendingMove(null)}>Скасувати</Button>
+                  <Button size="sm" className="bg-blue-600 hover:bg-blue-700" disabled={pendingMove.saving || pendingMove.priceLoading} onClick={confirmMove}>
+                    {pendingMove.saving && <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />} Підтвердити
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
 
       {/* ─── BOOKING DETAIL DRAWER ──────────────────────────────────────── */}
       {detailBk && (
@@ -905,14 +1505,14 @@ export default function ChessPage() {
         checkIn={newBk.checkIn}
         checkOut={newBk.checkOut}
         onClose={() => setNewBk({ open: false })}
-        onSuccess={() => { setNewBk({ open: false }); loadData(true); toast({ title: "Бронювання створено ✓" }); }}
+        onSuccess={() => { setNewBk({ open: false }); loadData(); toast({ title: "Бронювання створено ✓" }); }}
       />
       <GroupBookingWizard
-        open={groupBooking}
-        checkIn={startDate}
-        checkOut={ds(addDays(dp(startDate), 1))}
-        onClose={() => setGroupBooking(false)}
-        onSuccess={() => { setGroupBooking(false); loadData(true); }}
+        open={groupBooking.open}
+        checkIn={groupBooking.checkIn || startDate}
+        checkOut={ds(addDays(dp(groupBooking.checkIn || startDate), 1))}
+        onClose={() => setGroupBooking({ open: false })}
+        onSuccess={() => { setGroupBooking({ open: false }); loadData(); }}
       />
 
       {/* Date picker */}
@@ -921,7 +1521,7 @@ export default function ChessPage() {
           <DialogHeader><DialogTitle>Перейти до дати</DialogTitle></DialogHeader>
           <div className="space-y-3">
             <div><Label className="text-xs">Початкова дата</Label>
-              <Input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />
+              <Input type="date" value={startDate} onChange={e => e.target.value && setStartDate(e.target.value)} />
             </div>
             <div className="flex gap-2 flex-wrap">
               {[
@@ -942,7 +1542,7 @@ export default function ChessPage() {
         <GroupsPanel
           preferredPropertyId={filterProp === "all" ? undefined : Number(filterProp)}
           onClose={() => setShowGroups(false)}
-          onSaved={() => loadData(true)}
+          onSaved={() => loadData()}
         />
       )}
     </AppLayout>
