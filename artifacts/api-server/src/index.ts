@@ -16,6 +16,7 @@ import { registerClient, unregisterClient, getOnlinePeers, sendToClient } from "
 import { verifyToken } from "./lib/auth.js";
 import { scheduleBackups } from "./lib/backup.js";
 import { ensureTenantIsolationSchema } from "./lib/tenant-isolation-schema.js";
+import { backfillModuleConfig } from "./lib/entitlements.js";
 
 const rawPort = process.env["PORT"];
 
@@ -890,6 +891,8 @@ async function bootstrap() {
   }
   // Independent of the legacy bootstrap so a failure there cannot skip it.
   await ensureTenantIsolationSchema(logger);
+  // Converts tenants still on legacy enabled_modules flags; keeps their access unchanged.
+  await backfillModuleConfig(logger);
   // Deliberately outside the legacy catch: fiscal failures must stop startup.
   await verifyPrroSchema(pool);
   logger.info("PRRO schema contract verified.");

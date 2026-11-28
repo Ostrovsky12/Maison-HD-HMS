@@ -1,57 +1,224 @@
 /**
- * Server-side module entitlements.
+ * Server-side module entitlements — the single source of truth for what a
+ * tenant may use. The UI only displays what this returns.
  *
- * Until now modules were only hidden in the UI (app-layout.tsx); the API did
- * not check them, so a tenant without e.g. the F&B module could still call
- * /api/fb/* directly. `requireModule()` closes that gap.
+ * Model (organizations table):
+ *   plan                 basic | pro | enterprise | pos   (the base package)
+ *   module_addons        text[]  modules bought on top of the plan
+ *   modules_disabled     text[]  modules switched off despite the plan
+ *   modules_configured   boolean false = tenant not migrated yet → legacy rules
  *
- * Source of truth (unchanged storage, backward compatible):
- *   organizations.enabled_modules (jsonb)
- *     null / missing          → no restriction (all modules), as before
- *     ["fb", "spa", ...]      → whitelist
- *     { fb: false, spa: true, posterConfig: {...} }
- *                             → a module is off only when explicitly `false`
- *                               (form written by the super-admin panel; the
- *                               non-boolean keys such as posterConfig are
- *                               integration settings and are ignored here)
+ *   effective = (PLAN_MODULES[plan] ∪ module_addons) − modules_disabled,
+ *               minus sub-modules whose parent is not effective.
+ *
+ * Legacy rules (modules_configured = false), kept so nothing changes for a
+ * tenant until it is migrated: organizations.enabled_modules
+ *   null → all modules; array → whitelist; object → off only when `false`.
+ * `backfillModuleConfig()` converts legacy tenants at startup so that their
+ * effective set stays exactly the same.
+ *
+ * enabled_modules is no longer read for module flags once a tenant is
+ * configured; it only keeps integration settings (posterConfig).
  */
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { verifyToken } from "./auth.js";
 
-export type ModuleSettings = unknown;
+export type PlanKey = "basic" | "pro" | "enterprise" | "pos";
 
-/** Sub-modules that cannot be on when their parent is off. */
-const PARENT: Record<string, string> = {
-  fb_pos: "fb",
-  fb_warehouse: "fb",
-  fb_analytics: "fb",
-};
-
-export function isModuleEnabled(settings: ModuleSettings, moduleKey: string): boolean {
-  const parent = PARENT[moduleKey];
-  if (parent && !isModuleEnabled(settings, parent)) return false;
-  if (settings === null || settings === undefined) return true;
-  if (Array.isArray(settings)) return settings.includes(moduleKey);
-  if (typeof settings === "object") return (settings as Record<string, unknown>)[moduleKey] !== false;
-  return true;
+export interface ModuleDef {
+  key: string;
+  label: string;
+  group: "core" | "operations" | "analytics" | "sales" | "comms" | "hospitality" | "advanced";
+  /** Parent module (sub-feature of it). Implies a hard dependency. */
+  parent?: string;
+  /**
+   * Hard dependencies: the module cannot work without them, so it is never
+   * effective unless all of them are (checked transitively).
+   */
+  requires?: string[];
+  /** Soft dependencies: optional integrations (e.g. "charge to room"); informational only. */
+  enhances?: string[];
+  /** true = the API rejects calls when the module is off; false = UI-only for now. */
+  apiEnforced: boolean;
 }
 
+export const MODULE_CATALOG: ModuleDef[] = [
+  // Dependencies were derived from the code: a module "requires" another when
+  // its routes are built on that module's tables (e.g. night audit counts
+  // bookings); it "enhances" one when the link is optional (LEFT JOIN, e.g.
+  // SPA charge to a room).
+  { key: "pms",            label: "PMS: бронювання, шахматка, номери, тарифи, прибирання", group: "core", apiEnforced: true },
+  { key: "maintenance",    label: "Технічна служба",           group: "operations",  apiEnforced: true, enhances: ["pms"] },
+  { key: "night_audit",    label: "Нічний аудит",              group: "operations",  apiEnforced: true, requires: ["pms"] },
+  { key: "analytics",      label: "Аналітика та KPI",          group: "analytics",   apiEnforced: true, enhances: ["pms", "fb"] },
+  { key: "revenue",        label: "Revenue Management",        group: "analytics",   apiEnforced: true, requires: ["pms"] },
+  { key: "accounting",     label: "Бухгалтерія",               group: "analytics",   apiEnforced: true, enhances: ["pms", "fb"] },
+  { key: "booking_engine", label: "Онлайн-бронювання (сайт)",  group: "sales",       apiEnforced: true, requires: ["pms"] },
+  { key: "ota",            label: "OTA канали",                group: "sales",       apiEnforced: true, requires: ["pms"] },
+  { key: "rentals",        label: "Оренда / довге проживання", group: "sales",       apiEnforced: true, requires: ["pms"] },
+  { key: "sales",          label: "Продажі & CRM",             group: "sales",       apiEnforced: true, requires: ["pms"] },
+  { key: "inbox",          label: "Комунікації (Inbox)",       group: "comms",       apiEnforced: false, enhances: ["pms"] },
+  { key: "guest_portal",   label: "Гостьовий портал",          group: "comms",       apiEnforced: false, requires: ["pms"] },
+  { key: "hotel_tv",       label: "Hotel TV",                  group: "comms",       apiEnforced: false, requires: ["pms"] },
+  { key: "spa",            label: "SPA & Wellness",            group: "hospitality", apiEnforced: true, enhances: ["pms"] },
+  { key: "events",         label: "Заходи та банкети",         group: "hospitality", apiEnforced: true, enhances: ["pms"] },
+  { key: "fb",             label: "Ресторан & F&B",            group: "hospitality", apiEnforced: true, enhances: ["pms"] },
+  { key: "fb_pos",         label: "F&B Каса (POS)",            group: "hospitality", apiEnforced: false, parent: "fb" },
+  { key: "fb_warehouse",   label: "F&B Склад",                 group: "hospitality", apiEnforced: true,  parent: "fb" },
+  { key: "fb_analytics",   label: "F&B Аналітика / костинг",   group: "hospitality", apiEnforced: false, parent: "fb" },
+  { key: "automation",     label: "Автоматизація",             group: "advanced",    apiEnforced: true, enhances: ["pms"] },
+  { key: "upsell",         label: "Upsell Engine",             group: "advanced",    apiEnforced: true, enhances: ["pms"] },
+  { key: "ai_hub",         label: "AI Hub",                    group: "advanced",    apiEnforced: false },
+  { key: "hq",             label: "HQ Multi-property",         group: "advanced",    apiEnforced: true, enhances: ["pms", "fb"] },
+];
+
+/** Hard dependencies per module (parent + requires). */
+export const MODULE_REQUIRES: Record<string, string[]> = Object.fromEntries(
+  MODULE_CATALOG.map(m => [m.key, [...(m.parent ? [m.parent] : []), ...(m.requires ?? [])]]),
+);
+
+export const ALL_MODULE_KEYS = MODULE_CATALOG.map(m => m.key);
+
+const STARTER = ["pms", "maintenance", "night_audit"];
+const FB_SUITE = ["fb", "fb_pos", "fb_warehouse"];
+
+/**
+ * Base modules per plan. Derived from the pricing catalog
+ * (maison-hd/src/lib/modules.ts). Edit here to change packaging; the UI
+ * follows automatically.
+ */
+export const PLAN_MODULES: Record<PlanKey, string[]> = {
+  basic: STARTER,
+  pro: [
+    ...STARTER, "analytics", "revenue", "accounting", "booking_engine", "rentals",
+    "inbox", "guest_portal", "hotel_tv", "spa", "events", ...FB_SUITE, "automation", "upsell",
+  ],
+  enterprise: ALL_MODULE_KEYS,
+  // Restaurant / café only, no hotel PMS.
+  pos: [...FB_SUITE, "fb_analytics"],
+};
+
+export const PLAN_LABELS: Record<PlanKey, string> = {
+  basic: "Starter",
+  pro: "Professional",
+  enterprise: "Enterprise",
+  pos: "POS (тільки ресторан)",
+};
+
+/** Accepts the names used across the codebase (organizations.plan, subscriptions.tier, pricing page). */
+export function normalizePlan(plan: unknown): PlanKey {
+  const p = String(plan ?? "").toLowerCase();
+  if (p === "pro" || p === "professional") return "pro";
+  if (p === "enterprise") return "enterprise";
+  if (p === "pos") return "pos";
+  return "basic"; // basic, starter, trial, unknown
+}
+
+export function isKnownModule(key: unknown): key is string {
+  return typeof key === "string" && ALL_MODULE_KEYS.includes(key);
+}
+
+/** Removes modules whose hard dependencies are not all present (transitively). */
+function dropOrphans(keys: Iterable<string>): string[] {
+  const set = new Set(keys);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const key of [...set]) {
+      if ((MODULE_REQUIRES[key] ?? []).some(dep => !set.has(dep))) { set.delete(key); changed = true; }
+    }
+  }
+  return ALL_MODULE_KEYS.filter(k => set.has(k)); // stable catalog order
+}
+
+/** Requested modules that would be dropped because a hard dependency is missing. */
+export function unmetDependencies(requested: string[]): { module: string; missing: string[] }[] {
+  const effective = new Set(dropOrphans(requested));
+  return requested.filter(k => isKnownModule(k) && !effective.has(k)).map(k => ({
+    module: k,
+    missing: (MODULE_REQUIRES[k] ?? []).filter(dep => !effective.has(dep)),
+  }));
+}
+
+/**
+ * Keys that the old system actually honoured (sidebar moduleKey). Every other
+ * catalog module (pms, ota, revenue, …) had no gate at all before, so legacy
+ * tenants always keep it — whatever enabled_modules says.
+ */
+const LEGACY_GATED = new Set([
+  "accounting", "ai_hub", "analytics", "automation", "events", "fb", "fb_analytics",
+  "fb_pos", "fb_warehouse", "night_audit", "spa", "upsell",
+]);
+
+/** Legacy semantics of organizations.enabled_modules. */
+export function legacyAllowedModules(enabledModules: unknown): string[] {
+  const ungated = ALL_MODULE_KEYS.filter(k => !LEGACY_GATED.has(k));
+  if (enabledModules === null || enabledModules === undefined) return dropOrphans(ALL_MODULE_KEYS);
+  if (Array.isArray(enabledModules)) return dropOrphans([...ungated, ...enabledModules.filter(isKnownModule)]);
+  if (typeof enabledModules === "object") {
+    const map = enabledModules as Record<string, unknown>;
+    return dropOrphans([...ungated, ...ALL_MODULE_KEYS.filter(k => LEGACY_GATED.has(k) && map[k] !== false)]);
+  }
+  return dropOrphans(ALL_MODULE_KEYS);
+}
+
+export interface OrgModuleRow {
+  plan?: unknown;
+  enabled_modules?: unknown;
+  module_addons?: unknown;
+  modules_disabled?: unknown;
+  modules_configured?: unknown;
+}
+
+const asKeys = (v: unknown): string[] => (Array.isArray(v) ? v.filter(isKnownModule) : []);
+
+export function effectiveModules(row: OrgModuleRow): string[] {
+  if (row.modules_configured !== true) return legacyAllowedModules(row.enabled_modules);
+  const disabled = new Set(asKeys(row.modules_disabled));
+  const base = [...PLAN_MODULES[normalizePlan(row.plan)], ...asKeys(row.module_addons)];
+  return dropOrphans(base.filter(k => !disabled.has(k)));
+}
+
+/** addons/disabled such that the given plan yields exactly `target`. */
+export function configForTarget(plan: unknown, target: string[]): { addons: string[]; disabled: string[] } {
+  const planSet = new Set(PLAN_MODULES[normalizePlan(plan)]);
+  const want = new Set(target.filter(isKnownModule));
+  return {
+    addons: ALL_MODULE_KEYS.filter(k => want.has(k) && !planSet.has(k)),
+    disabled: ALL_MODULE_KEYS.filter(k => planSet.has(k) && !want.has(k)),
+  };
+}
+
+// ── Lookup with a short cache ────────────────────────────────────────────────
 const CACHE_TTL_MS = 30_000;
-const cache = new Map<number, { at: number; settings: ModuleSettings }>();
+const cache = new Map<number, { at: number; modules: string[]; plan: PlanKey }>();
 
 export function invalidateEntitlements(orgId?: number) {
   if (orgId === undefined) cache.clear();
   else cache.delete(orgId);
 }
 
-export async function getOrgModuleSettings(orgId: number): Promise<ModuleSettings> {
+async function loadOrgRow(orgId: number): Promise<OrgModuleRow | null> {
+  try {
+    const r: any = await db.execute(sql`
+      SELECT plan::text AS plan, enabled_modules, module_addons, modules_disabled, modules_configured
+      FROM organizations WHERE id = ${orgId}`);
+    return r?.rows?.[0] ?? null;
+  } catch {
+    // New columns not created yet (schema step failed): fall back to legacy rules.
+    const r: any = await db.execute(sql`SELECT plan::text AS plan, enabled_modules FROM organizations WHERE id = ${orgId}`);
+    return r?.rows?.[0] ?? null;
+  }
+}
+
+export async function getOrgEntitlements(orgId: number): Promise<{ plan: PlanKey; modules: string[] }> {
   const hit = cache.get(orgId);
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.settings;
-  const result: any = await db.execute(sql`SELECT enabled_modules FROM organizations WHERE id = ${orgId}`);
-  const settings = result?.rows?.[0]?.enabled_modules ?? null;
-  cache.set(orgId, { at: Date.now(), settings });
-  return settings;
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return { plan: hit.plan, modules: hit.modules };
+  const row = await loadOrgRow(orgId);
+  const value = { plan: normalizePlan(row?.plan), modules: row ? effectiveModules(row) : [] };
+  cache.set(orgId, { at: Date.now(), ...value });
+  return value;
 }
 
 /**
@@ -76,8 +243,8 @@ export function requireModule(...moduleKeys: string[]) {
     const orgId = Number(payload.organizationId);
     if (!Number.isInteger(orgId) || orgId <= 0) return next();
     try {
-      const settings = await getOrgModuleSettings(orgId);
-      const missing = moduleKeys.find(key => !isModuleEnabled(settings, key));
+      const { modules } = await getOrgEntitlements(orgId);
+      const missing = moduleKeys.find(key => !modules.includes(key));
       if (missing) {
         res.status(403).json({
           error: "ModuleNotEnabled",
@@ -91,4 +258,31 @@ export function requireModule(...moduleKeys: string[]) {
       next(err);
     }
   };
+}
+
+/**
+ * One-time conversion of legacy tenants to the new columns, preserving their
+ * effective modules exactly. Idempotent and safe to run on every startup
+ * (only rows with modules_configured = false are touched).
+ */
+export async function backfillModuleConfig(log: { info: (o: any, m: string) => void; warn: (o: any, m: string) => void }) {
+  try {
+    const r: any = await db.execute(sql`
+      SELECT id, plan::text AS plan, enabled_modules FROM organizations WHERE modules_configured = false`);
+    let converted = 0;
+    for (const row of r?.rows ?? []) {
+      const { addons, disabled } = configForTarget(row.plan, legacyAllowedModules(row.enabled_modules));
+      await db.execute(sql`
+        UPDATE organizations
+           SET module_addons = ${`{${addons.join(",")}}`}::text[],
+               modules_disabled = ${`{${disabled.join(",")}}`}::text[],
+               modules_configured = true
+         WHERE id = ${row.id} AND modules_configured = false`);
+      converted++;
+    }
+    if (converted > 0) log.info({ converted }, "module entitlements: legacy tenants converted");
+    invalidateEntitlements();
+  } catch (err: any) {
+    log.warn({ msg: err?.message }, "module entitlements backfill skipped");
+  }
 }

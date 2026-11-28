@@ -4,6 +4,7 @@ import { usersTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import { signToken, hashPassword, comparePassword, requireAuth } from "../lib/auth.js";
 import rateLimit from "express-rate-limit";
+import { getOrgEntitlements } from "../lib/entitlements.js";
 
 const router = Router();
 
@@ -70,6 +71,10 @@ router.get("/me", requireAuth, async (req, res) => {
     propertyId: user.propertyId,
     isActive: user.isActive,
     createdAt: user.createdAt,
+    // Effective modules for the UI (null = super_admin, unrestricted).
+    modules: user.role === "super_admin" || !user.organizationId
+      ? null
+      : (await getOrgEntitlements(user.organizationId)).modules,
   });
 });
 

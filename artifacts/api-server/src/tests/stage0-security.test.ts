@@ -27,6 +27,7 @@ vi.mock("../lib/objectStorage", () => ({
 import { db } from "@workspace/db";
 import { eq, inArray } from "drizzle-orm";
 import { signToken } from "../lib/auth.js";
+import { invalidateEntitlements } from "../lib/entitlements.js";
 import { scopeIn, resolveTenantScope, scopeCondition } from "../lib/tenant-scope.js";
 import { fondySignature, liqpaySignature, verifyFondySignature, verifyLiqpaySignature } from "../lib/payment-signatures.js";
 import nightAuditRouter from "../routes/night-audit.js";
@@ -37,6 +38,7 @@ import authRouter from "../routes/auth.js";
 import webhooksRouter from "../routes/webhooks.js";
 import storageRouter from "../routes/storage.js";
 import guideRouter from "../routes/guide.js";
+import organizationsRouter from "../routes/organizations.js";
 
 const app = express();
 app.use(express.json());
@@ -48,6 +50,7 @@ app.use("/api/ota", otaRouter);
 app.use("/api/auth", authRouter);
 app.use("/api/webhooks", webhooksRouter);
 app.use("/api/guide", guideRouter);
+app.use("/api/organizations", organizationsRouter);
 app.use("/api", storageRouter);
 app.use((err: any, _req: any, res: any, _next: any) => { console.error("TEST_APP_ERROR", err); res.status(500).json({ error: String(err?.message) }); });
 
@@ -97,7 +100,9 @@ beforeEach(() => {
   vi.mocked(db.select).mockReset();
   vi.mocked(db.insert).mockReset();
   vi.mocked(db.update).mockReset();
-  vi.mocked(db.execute).mockReset().mockResolvedValue({ rows: [] } as any);
+  // Module lookups (requireModule inside analytics) see an Enterprise tenant.
+  vi.mocked(db.execute).mockReset().mockResolvedValue({ rows: [{ plan: "enterprise", modules_configured: true }] } as any);
+  invalidateEntitlements();
   vi.mocked((db as any).$client.query).mockReset().mockResolvedValue({ rows: [{ total: 0 }] });
   vi.mocked(eq).mockClear();
 });
@@ -357,5 +362,30 @@ describe("storage and guide", () => {
     expect(res.status).toBe(401);
     res = await request(app).post("/api/guide/admin/force-seed").set("Authorization", token(42, "owner"));
     expect(res.status).toBe(403);
+  });
+});
+
+// ── Billing fields ──────────────────────────────────────────────────────────
+describe("organization self-service", () => {
+  it("a tenant cannot upgrade its own plan or reactivate itself", async () => {
+    for (const body of [{ plan: "enterprise" }, { subscriptionStatus: "active" }, { isActive: true }]) {
+      const res = await request(app).patch("/api/organizations/42").set("Authorization", token(42)).send(body);
+      expect(res.status).toBe(403);
+    }
+    expect(db.update).not.toHaveBeenCalled();
+  });
+
+  it("an unknown plan is rejected even for super_admin", async () => {
+    const res = await request(app).patch("/api/organizations/42").set("Authorization", token(null, "super_admin")).send({ plan: "gold" });
+    expect(res.status).toBe(400);
+  });
+
+  it("GET /organizations/me returns the effective module list", async () => {
+    mockSelects([{ id: 42, name: "A", plan: "pos" }]);
+    vi.mocked(db.execute).mockResolvedValue({ rows: [{ plan: "pos", modules_configured: true }] } as any);
+    const res = await request(app).get("/api/organizations/me").set("Authorization", token(42));
+    expect(res.status).toBe(200);
+    expect(res.body.modules).toContain("fb");
+    expect(res.body.modules).not.toContain("pms");
   });
 });

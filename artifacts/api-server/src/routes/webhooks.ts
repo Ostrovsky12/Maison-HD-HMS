@@ -4,11 +4,13 @@ import {
   subscriptionsTable,
   subscriptionInvoicesTable,
   subscriptionPaymentsTable,
+  organizationsTable,
 } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import crypto from "crypto";
 import { requireAuth } from "../lib/auth.js";
 import { verifyLiqpaySignature, verifyFondySignature } from "../lib/payment-signatures.js";
+import { invalidateEntitlements } from "../lib/entitlements.js";
 
 const router = Router();
 
@@ -33,6 +35,15 @@ async function activateSubscription(invoiceId: number) {
     .select()
     .from(subscriptionsTable)
     .where(eq(subscriptionsTable.organizationId, invoice.organizationId));
+
+  // The paid tier becomes the organization's plan, which decides module access.
+  if (["basic", "pro", "enterprise", "pos"].includes(String(invoice.tier))) {
+    await db
+      .update(organizationsTable)
+      .set({ plan: invoice.tier as any, subscriptionStatus: "active", subscriptionEndsAt: periodEnd, updatedAt: new Date() } as any)
+      .where(eq(organizationsTable.id, invoice.organizationId));
+    invalidateEntitlements(invoice.organizationId);
+  }
 
   if (existing.length > 0) {
     await db

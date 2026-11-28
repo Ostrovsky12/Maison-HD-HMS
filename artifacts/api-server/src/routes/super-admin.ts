@@ -1,5 +1,8 @@
 import { Router } from "express";
-import { invalidateEntitlements } from "../lib/entitlements.js";
+import {
+  invalidateEntitlements, getOrgEntitlements, isKnownModule, legacyAllowedModules, configForTarget, unmetDependencies,
+  MODULE_CATALOG, PLAN_MODULES, PLAN_LABELS,
+} from "../lib/entitlements.js";
 import { db } from "@workspace/db";
 import {
   organizationsTable, usersTable, propertiesTable, unitsTable,
@@ -130,6 +133,14 @@ router.get("/tenants", async (_req, res) => {
   }
 });
 
+// ── MODULE CATALOG (plans → modules) ─────────────────────────────────────────
+router.get("/module-catalog", (_req, res) => {
+  res.json({
+    modules: MODULE_CATALOG,
+    plans: Object.entries(PLAN_LABELS).map(([key, label]) => ({ key, label, modules: PLAN_MODULES[key as keyof typeof PLAN_MODULES] })),
+  });
+});
+
 // ── TENANT DETAIL ─────────────────────────────────────────────────────────────
 router.get("/tenants/:id", async (req, res) => {
   try {
@@ -165,8 +176,12 @@ router.get("/tenants/:id", async (req, res) => {
         (SELECT COUNT(*)::int FROM units u JOIN properties p ON u.property_id = p.id WHERE p.organization_id = $1) AS unit_count
     `, [id]);
 
+    const ent = await getOrgEntitlements(id);
     res.json({
       org: orgRow.rows[0],
+      entitlements: { ...ent, planModules: PLAN_MODULES[ent.plan] },
+      moduleCatalog: MODULE_CATALOG,
+      plans: Object.entries(PLAN_LABELS).map(([key, label]) => ({ key, label, modules: PLAN_MODULES[key as keyof typeof PLAN_MODULES] })),
       members: members.rows,
       properties: properties.rows,
       invoices: invoices.rows,
@@ -187,20 +202,20 @@ router.patch("/tenants/:id", async (req, res) => {
     const setClauses: string[] = [];
     const vals: any[] = [id];
 
+    const PLAN_LIMITS: Record<string, { max_units: number; max_users: number }> = {
+      basic: { max_units: 30, max_users: 5 },
+      pro: { max_units: 100, max_users: 20 },
+      enterprise: { max_units: 9999, max_users: 9999 },
+      pos: { max_units: 0, max_users: 20 },
+    };
     if (plan !== undefined) {
-      const limits: Record<string, { max_units: number; max_users: number }> = {
-        basic: { max_units: 30, max_users: 5 },
-        pro: { max_units: 100, max_users: 20 },
-        enterprise: { max_units: 9999, max_users: 9999 },
-      };
+      if (!PLAN_LIMITS[plan]) return res.status(400).json({ error: `Unknown plan: ${plan}` });
       vals.push(plan);
       setClauses.push(`plan = $${vals.length}`);
-      if (limits[plan]) {
-        vals.push(limits[plan].max_units);
-        setClauses.push(`max_units = $${vals.length}`);
-        vals.push(limits[plan].max_users);
-        setClauses.push(`max_users = $${vals.length}`);
-      }
+      vals.push(PLAN_LIMITS[plan].max_units);
+      setClauses.push(`max_units = $${vals.length}`);
+      vals.push(PLAN_LIMITS[plan].max_users);
+      setClauses.push(`max_users = $${vals.length}`);
     }
     if (subscriptionStatus !== undefined) {
       vals.push(subscriptionStatus);
@@ -210,25 +225,46 @@ router.patch("/tenants/:id", async (req, res) => {
       vals.push(isActive);
       setClauses.push(`is_active = $${vals.length}`);
     }
-    if (enabledModules !== undefined) {
-      // Auto-include sub-modules: enabling "fb" also enables fb_pos and fb_warehouse
-      let mods = enabledModules;
-      if (Array.isArray(mods) && mods.includes("fb")) {
-        if (!mods.includes("fb_pos")) mods = [...mods, "fb_pos"];
-        if (!mods.includes("fb_warehouse")) mods = [...mods, "fb_warehouse"];
-      }
-      if (mods && typeof mods === "object" && !Array.isArray(mods)) {
-        // Boolean map from the admin panel: merge only module flags so that
-        // integration settings stored in the same column (posterConfig) survive.
-        const flags = Object.fromEntries(Object.entries(mods).filter(([, v]) => typeof v === "boolean"));
-        vals.push(JSON.stringify(flags));
-        const ph = `$${vals.length}::jsonb`;
-        setClauses.push(`enabled_modules = CASE WHEN jsonb_typeof(enabled_modules) = 'object' THEN enabled_modules || ${ph} ELSE ${ph} END`);
-      } else {
-        vals.push(JSON.stringify(mods));
-        setClauses.push(`enabled_modules = $${vals.length}`);
-      }
-      invalidateEntitlements(Number(id));
+
+    // Modules: plan + add-ons − disabled (lib/entitlements.ts). Accepted inputs:
+    //   modules: string[]                  — desired effective set (preferred)
+    //   moduleAddons / modulesDisabled     — explicit lists
+    //   enabledModules: {key: bool} | []   — legacy admin-panel format
+    // enabled_modules itself is no longer written (it keeps posterConfig).
+    const { modules, moduleAddons, modulesDisabled } = req.body;
+    let target: string[] | null = null;
+    if (Array.isArray(modules)) target = modules.filter(isKnownModule);
+    else if (enabledModules !== undefined) {
+      let legacy = enabledModules;
+      if (Array.isArray(legacy) && legacy.includes("fb")) legacy = [...new Set([...legacy, "fb_pos", "fb_warehouse"])];
+      target = legacyAllowedModules(legacy);
+    }
+    let addons: string[] | null = null;
+    let disabled: string[] | null = null;
+    // Modules whose hard dependencies are missing are stored but not effective; report them.
+    const dependencyWarnings = target ? unmetDependencies(target) : [];
+    if (target) {
+      const current = await db_.$client.query(`SELECT plan::text AS plan FROM organizations WHERE id = $1`, [id]);
+      ({ addons, disabled } = configForTarget(plan ?? current.rows[0]?.plan, target));
+    } else if (Array.isArray(moduleAddons) || Array.isArray(modulesDisabled)) {
+      addons = Array.isArray(moduleAddons) ? moduleAddons.filter(isKnownModule) : null;
+      disabled = Array.isArray(modulesDisabled) ? modulesDisabled.filter(isKnownModule) : null;
+    }
+    if (addons || disabled) {
+      if (addons) { vals.push(addons); setClauses.push(`module_addons = $${vals.length}::text[]`); }
+      if (disabled) { vals.push(disabled); setClauses.push(`modules_disabled = $${vals.length}::text[]`); }
+      setClauses.push(`modules_configured = true`);
+    }
+    if (plan !== undefined || addons || disabled) invalidateEntitlements(Number(id));
+
+    // Settings toggles (liqpay, telegram, ...) are not paid modules; they stay as
+    // boolean flags in enabled_modules, merged so posterConfig survives.
+    const { settingsFlags } = req.body;
+    if (settingsFlags && typeof settingsFlags === "object" && !Array.isArray(settingsFlags)) {
+      const flags = Object.fromEntries(Object.entries(settingsFlags).filter(([, v]) => typeof v === "boolean"));
+      vals.push(JSON.stringify(flags));
+      const ph = `$${vals.length}::jsonb`;
+      setClauses.push(`enabled_modules = CASE WHEN jsonb_typeof(enabled_modules) = 'object' THEN enabled_modules || ${ph} ELSE ${ph} END`);
     }
 
     if (setClauses.length === 0) return res.json({ message: "No changes" });
@@ -241,7 +277,7 @@ router.patch("/tenants/:id", async (req, res) => {
     const updated = await db_.$client.query(
       `SELECT id, name, slug, plan, subscription_status, is_active, email, max_units, max_users, enabled_modules FROM organizations WHERE id = $1`, [id]
     );
-    res.json(updated.rows[0]);
+    res.json({ ...updated.rows[0], entitlements: await getOrgEntitlements(id), dependencyWarnings });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
