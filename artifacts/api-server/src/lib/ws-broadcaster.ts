@@ -18,16 +18,8 @@ export function getOnlinePeers(excludeId?: string, organizationId?: number | nul
     .map(([userId]) => userId);
 }
 
-// Broadcast to ALL connected browser clients (system events from Binotel etc.)
-export function broadcastToAll(event: object) {
-  const payload = JSON.stringify(event);
-  clients.forEach(({ ws }) => {
-    if (ws.readyState === WebSocket.OPEN) {
-      try { ws.send(payload); } catch { /* ignore */ }
-    }
-  });
-}
-
+// There is deliberately no "broadcast to all": every event carries tenant data
+// (guest names, rooms, calls), so it must be scoped to one organization.
 export function broadcastToOrganization(organizationId: number, event: object) {
   const payload = JSON.stringify(event);
   clients.forEach(({ ws, organizationId: clientOrganizationId }) => {

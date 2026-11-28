@@ -10,12 +10,12 @@ vi.mock("../routes/push.js", () => ({
   sendPushToOrg: vi.fn().mockResolvedValue(undefined),
 }));
 
-const { broadcastToAll } = vi.hoisted(() => ({
-  broadcastToAll: vi.fn(),
+const { broadcastToOrganization } = vi.hoisted(() => ({
+  broadcastToOrganization: vi.fn(),
 }));
 
 vi.mock("../lib/ws-broadcaster.js", () => ({
-  broadcastToAll,
+  broadcastToOrganization,
 }));
 
 import { db } from "@workspace/db";
@@ -150,8 +150,8 @@ describe("Guest portal real-time notifications", () => {
       senderName: "Ada Lovelace",
       message: "Need towels",
     });
-    await vi.waitFor(() => expect(broadcastToAll).toHaveBeenCalledOnce());
-    expect(broadcastToAll).toHaveBeenCalledWith({
+    await vi.waitFor(() => expect(broadcastToOrganization).toHaveBeenCalledOnce());
+    expect(broadcastToOrganization).toHaveBeenCalledWith(17, {
       type: "guest_portal_message",
       orgId: 17,
       messageId: 901,

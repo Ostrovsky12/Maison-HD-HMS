@@ -2357,7 +2357,7 @@ router.get("/:id/tasks", requireAuth, async (req, res) => {
               ht.created_at AS "createdAt",
               u.name        AS "assignedToName"
        FROM housekeeping_tasks ht
-       LEFT JOIN users u ON u.id = ht.assigned_to
+       LEFT JOIN users u ON u.id = ht.assigned_to_id
        WHERE ht.booking_id = $1
        ORDER BY ht.created_at ASC`,
       [bookingId],

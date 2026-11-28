@@ -7,11 +7,21 @@ import { sendPushToOrg, sendPushToUsers } from "./push.js";
 const router = Router();
 
 function getOrg(req: any): number {
-  return req.user?.organizationId ?? req.user?.organization_id ?? 1;
+  // Guarded below: never fall back to another hotel's data.
+  return Number(req.user?.organizationId ?? req.user?.organization_id);
 }
 function getUserId(req: any): number | null {
   return req.user?.id ?? null;
 }
+
+router.use(requireAuth, (req: any, res, next) => {
+  const orgId = Number(req.user?.organizationId ?? req.user?.organization_id);
+  if (!Number.isInteger(orgId) || orgId <= 0) {
+    res.status(403).json({ error: "Виберіть готель (організацію)" });
+    return;
+  }
+  next();
+});
 
 // ─── Stats ───────────────────────────────────────────────────────────────────
 router.get("/stats", requireAuth, async (req: any, res) => {
@@ -292,6 +302,9 @@ router.post("/:id/logs", requireAuth, async (req: any, res) => {
     const userId = getUserId(req);
     const id = parseInt(req.params.id);
     const { note } = req.body;
+    if (!note || !String(note).trim()) return res.status(400).json({ error: "Порожній коментар" });
+    const own = await db.execute(sql`SELECT 1 FROM maintenance_requests WHERE id = ${id} AND organization_id = ${getOrg(req)}`);
+    if (!own.rows.length) return res.status(404).json({ error: "Not found" });
 
     const r = await db.execute(sql`
       INSERT INTO maintenance_logs (request_id, user_id, action, note)

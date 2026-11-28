@@ -7,13 +7,63 @@ const router = Router();
 const DB = () => (db as any).$client;
 
 function getOrg(req: any): number {
-  return req.user?.organizationId ?? req.user?.organization_id ?? 1;
+  // The guard below guarantees a tenant; never fall back to another hotel's data.
+  return Number(req.user?.organizationId ?? req.user?.organization_id);
 }
 function getUserId(req: any): number | null {
   return req.user?.id ?? null;
 }
 function getUserName(req: any): string {
   return req.user?.name ?? "Невідомо";
+}
+
+router.use(requireAuth, (req: any, res, next) => {
+  const orgId = Number(req.user?.organizationId ?? req.user?.organization_id);
+  if (!Number.isInteger(orgId) || orgId <= 0) {
+    res.status(403).json({ error: "Виберіть готель (організацію)" });
+    return;
+  }
+  next();
+});
+
+const ENTITY_TABLE: Record<string, string> = {
+  hk_task: "housekeeping_tasks",
+  maintenance: "maintenance_requests",
+  lost_found: "lost_found_items",
+  inspection: "room_inspections",
+};
+
+/** True when the row belongs to the caller's organization. */
+async function entityInOrg(entityType: keyof typeof ENTITY_TABLE, id: number, orgId: number): Promise<boolean> {
+  if (!Number.isInteger(id) || id <= 0) return false;
+  const table = ENTITY_TABLE[entityType];
+  const { rows } = await DB().query(`SELECT 1 FROM ${table} WHERE id = $1 AND organization_id = $2 LIMIT 1`, [id, orgId]);
+  return rows.length > 0;
+}
+
+async function unitInOrg(unitId: number, orgId: number): Promise<{ property_id: number } | null> {
+  const { rows } = await DB().query(
+    `SELECT u.property_id FROM units u JOIN properties p ON p.id = u.property_id WHERE u.id = $1 AND p.organization_id = $2`,
+    [unitId, orgId],
+  );
+  return rows[0] ?? null;
+}
+
+async function addComment(req: any, res: any, entityType: keyof typeof ENTITY_TABLE) {
+  const orgId = getOrg(req);
+  const id = Number(req.params.id);
+  const { text, photo_urls = [] } = req.body || {};
+  if (!text || !String(text).trim()) return res.status(400).json({ error: "Порожній коментар" });
+  if (!(await entityInOrg(entityType, id, orgId))) return res.status(404).json({ error: "Не знайдено" });
+  await DB().query(
+    `INSERT INTO internal_comments (organization_id, entity_type, entity_id, user_id, user_name, text, photo_urls)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+    [orgId, entityType, id, getUserId(req), getUserName(req), String(text), JSON.stringify(photo_urls)],
+  );
+  if (entityType === "maintenance") {
+    await DB().query(`INSERT INTO maintenance_logs (request_id, user_id, action, note) VALUES ($1, $2, 'comment', $3)`, [id, getUserId(req), String(text)]);
+  }
+  return res.json({ success: true });
 }
 
 // ─── Dashboard Overview ───────────────────────────────────────────────────────
@@ -156,10 +206,11 @@ router.patch("/room-board/:unitId/status", requireAuth, async (req: any, res) =>
   try {
     const { unitId } = req.params;
     const { status } = req.body;
-    await DB().query(`
+    const r = await DB().query(`
       UPDATE units SET housekeeping_status = $1::housekeeping_status, updated_at = NOW()
-      WHERE id = $2
-    `, [status, Number(unitId)]);
+      WHERE id = $2 AND property_id IN (SELECT id FROM properties WHERE organization_id = $3)
+    `, [status, Number(unitId), getOrg(req)]);
+    if (!r.rowCount) return res.status(404).json({ error: "Номер не знайдено" });
     res.json({ success: true });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
@@ -233,16 +284,18 @@ router.post("/tasks", requireAuth, async (req: any, res) => {
       unit_id, title, description, task_type = "cleaning", priority = "medium",
       due_date, assigned_to_id, estimated_minutes = 30, checklist = [], notes
     } = req.body;
+    const orgId = getOrg(req);
+    if (!(await unitInOrg(Number(unit_id), orgId))) return res.status(404).json({ error: "Номер не знайдено" });
     const result = await DB().query(`
       INSERT INTO housekeeping_tasks
-        (unit_id, title, description, task_type, priority, due_date, assigned_to_id, estimated_minutes, checklist, notes)
-      VALUES ($1, $2, $3, $4::task_type, $5::task_priority, $6, $7, $8, $9::json, $10)
+        (organization_id, unit_id, title, description, task_type, priority, due_date, assigned_to_id, estimated_minutes, checklist, notes)
+      VALUES ($11, $1, $2, $3, $4, $5, $6, $7, $8, $9::json, $10)
       RETURNING *
     `, [
       Number(unit_id), title, description ?? null,
       task_type, priority,
       due_date ?? null, assigned_to_id ? Number(assigned_to_id) : null,
-      estimated_minutes, JSON.stringify(checklist), notes ?? null
+      estimated_minutes, JSON.stringify(checklist), notes ?? null, orgId
     ]);
     res.json(result.rows[0]);
   } catch (e: any) {
@@ -258,8 +311,8 @@ router.patch("/tasks/:id", requireAuth, async (req: any, res) => {
     const params: any[] = [];
     let pIdx = 1;
 
-    if (updates.status !== undefined) { sets.push(`status = $${pIdx++}::task_status`); params.push(updates.status); }
-    if (updates.priority !== undefined) { sets.push(`priority = $${pIdx++}::task_priority`); params.push(updates.priority); }
+    if (updates.status !== undefined) { sets.push(`status = $${pIdx++}`); params.push(updates.status); }
+    if (updates.priority !== undefined) { sets.push(`priority = $${pIdx++}`); params.push(updates.priority); }
     if (updates.assigned_to_id !== undefined) { sets.push(`assigned_to_id = $${pIdx++}`); params.push(updates.assigned_to_id ?? null); }
     if (updates.title !== undefined) { sets.push(`title = $${pIdx++}`); params.push(updates.title); }
     if (updates.notes !== undefined) { sets.push(`notes = $${pIdx++}`); params.push(updates.notes ?? null); }
@@ -275,7 +328,9 @@ router.patch("/tasks/:id", requireAuth, async (req: any, res) => {
     }
     sets.push(`updated_at = NOW()`);
     params.push(Number(id));
-    await DB().query(`UPDATE housekeeping_tasks SET ${sets.join(', ')} WHERE id = $${pIdx}`, params);
+    params.push(getOrg(req));
+    const r = await DB().query(`UPDATE housekeeping_tasks SET ${sets.join(', ')} WHERE id = $${pIdx} AND organization_id = $${pIdx + 1}`, params);
+    if (!r.rowCount) return res.status(404).json({ error: "Задачу не знайдено" });
     res.json({ success: true });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
@@ -284,13 +339,7 @@ router.patch("/tasks/:id", requireAuth, async (req: any, res) => {
 
 router.post("/tasks/:id/comment", requireAuth, async (req: any, res) => {
   try {
-    const { id } = req.params;
-    const { text, photo_urls = [] } = req.body;
-    await DB().query(`
-      INSERT INTO internal_comments (entity_type, entity_id, user_id, user_name, text, photo_urls)
-      VALUES ('hk_task', $1, $2, $3, $4, $5::jsonb)
-    `, [Number(id), getUserId(req), getUserName(req), text, JSON.stringify(photo_urls)]);
-    res.json({ success: true });
+    await addComment(req, res, "hk_task");
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
@@ -426,6 +475,7 @@ router.patch("/maintenance/:id", requireAuth, async (req: any, res) => {
       `SELECT status FROM maintenance_requests WHERE id = $1 AND organization_id = $2`,
       [Number(id), orgId]
     );
+    if (!currentRes.rows.length) return res.status(404).json({ error: "Заявку не знайдено" });
     const oldStatus = currentRes.rows[0]?.status;
 
     const sets: string[] = [];
@@ -448,7 +498,8 @@ router.patch("/maintenance/:id", requireAuth, async (req: any, res) => {
     params.push(Number(id));
 
     if (sets.length > 1) {
-      await client.query(`UPDATE maintenance_requests SET ${sets.join(', ')} WHERE id = $${pIdx}`, params);
+      params.push(orgId);
+      await client.query(`UPDATE maintenance_requests SET ${sets.join(', ')} WHERE id = $${pIdx} AND organization_id = $${pIdx + 1}`, params);
     }
     if (updates.status && updates.status !== oldStatus) {
       await client.query(`
@@ -464,22 +515,7 @@ router.patch("/maintenance/:id", requireAuth, async (req: any, res) => {
 
 router.post("/maintenance/:id/comment", requireAuth, async (req: any, res) => {
   try {
-    const { id } = req.params;
-    const { text, photo_urls = [] } = req.body;
-    const userId = getUserId(req);
-    const userName = getUserName(req);
-    const client = DB();
-    await Promise.all([
-      client.query(`
-        INSERT INTO internal_comments (entity_type, entity_id, user_id, user_name, text, photo_urls)
-        VALUES ('maintenance',$1,$2,$3,$4,$5::jsonb)
-      `, [Number(id), userId, userName, text, JSON.stringify(photo_urls)]),
-      client.query(`
-        INSERT INTO maintenance_logs (request_id, user_id, action, note)
-        VALUES ($1,$2,'comment',$3)
-      `, [Number(id), userId, text])
-    ]);
-    res.json({ success: true });
+    await addComment(req, res, "maintenance");
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
@@ -607,7 +643,9 @@ router.patch("/lost-found/:id", requireAuth, async (req: any, res) => {
     }
     sets.push(`updated_at = NOW()`);
     params.push(Number(id));
-    await DB().query(`UPDATE lost_found_items SET ${sets.join(', ')} WHERE id = $${pIdx}`, params);
+    params.push(getOrg(req));
+    const r = await DB().query(`UPDATE lost_found_items SET ${sets.join(', ')} WHERE id = $${pIdx} AND organization_id = $${pIdx + 1}`, params);
+    if (!r.rowCount) return res.status(404).json({ error: "Не знайдено" });
     res.json({ success: true });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
@@ -616,13 +654,7 @@ router.patch("/lost-found/:id", requireAuth, async (req: any, res) => {
 
 router.post("/lost-found/:id/comment", requireAuth, async (req: any, res) => {
   try {
-    const { id } = req.params;
-    const { text, photo_urls = [] } = req.body;
-    await DB().query(`
-      INSERT INTO internal_comments (entity_type, entity_id, user_id, user_name, text, photo_urls)
-      VALUES ('lost_found',$1,$2,$3,$4,$5::jsonb)
-    `, [Number(id), getUserId(req), getUserName(req), text, JSON.stringify(photo_urls)]);
-    res.json({ success: true });
+    await addComment(req, res, "lost_found");
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
@@ -699,6 +731,8 @@ router.post("/inspections", requireAuth, async (req: any, res) => {
       { id: 10, item: "Загальна чистота", ok: null },
     ];
 
+    const unit = await unitInOrg(Number(unit_id), orgId);
+    if (!unit) return res.status(404).json({ error: "Номер не знайдено" });
     const result = await DB().query(`
       INSERT INTO room_inspections
         (organization_id, property_id, unit_id, inspector_id, inspection_type, notes, checklist)
@@ -738,7 +772,9 @@ router.patch("/inspections/:id", requireAuth, async (req: any, res) => {
     }
     sets.push(`updated_at = NOW()`);
     params.push(Number(id));
-    await DB().query(`UPDATE room_inspections SET ${sets.join(', ')} WHERE id = $${pIdx}`, params);
+    params.push(getOrg(req));
+    const r = await DB().query(`UPDATE room_inspections SET ${sets.join(', ')} WHERE id = $${pIdx} AND organization_id = $${pIdx + 1}`, params);
+    if (!r.rowCount) return res.status(404).json({ error: "Не знайдено" });
     res.json({ success: true });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
@@ -747,13 +783,7 @@ router.patch("/inspections/:id", requireAuth, async (req: any, res) => {
 
 router.post("/inspections/:id/comment", requireAuth, async (req: any, res) => {
   try {
-    const { id } = req.params;
-    const { text, photo_urls = [] } = req.body;
-    await DB().query(`
-      INSERT INTO internal_comments (entity_type, entity_id, user_id, user_name, text, photo_urls)
-      VALUES ('inspection',$1,$2,$3,$4,$5::jsonb)
-    `, [Number(id), getUserId(req), getUserName(req), text, JSON.stringify(photo_urls)]);
-    res.json({ success: true });
+    await addComment(req, res, "inspection");
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
