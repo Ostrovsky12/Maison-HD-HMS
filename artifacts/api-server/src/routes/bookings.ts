@@ -966,6 +966,7 @@ router.get("/calendar", requireAuth, async (req, res) => {
     hasBalcony: u.has_balcony ?? false,
     squareMeters: u.square_meters ? Number(u.square_meters) : null,
     maxCapacity: u.max_capacity ?? null,
+    housekeepingStatus: u.housekeeping_status ?? null,
   })).sort((a: any, b: any) => {
     if (a.propertySortOrder !== b.propertySortOrder) return a.propertySortOrder - b.propertySortOrder;
     if (a.propertyId !== b.propertyId) return a.propertyId - b.propertyId;
@@ -1009,6 +1010,7 @@ router.get("/calendar", requireAuth, async (req, res) => {
     checkoutTime: bookingsTable.checkoutTime,
     paymentLink: bookingsTable.paymentLink,
     groupName: bookingsTable.groupName,
+    groupBookingId: bookingsTable.groupBookingId,
   }).from(bookingsTable).where(
     and(
       inArray(bookingsTable.unitId, unitIds),
@@ -1059,6 +1061,8 @@ router.get("/calendar", requireAuth, async (req, res) => {
       isDraft,
       draftExpiresAt: b.draftExpiresAt,
       paymentLink: b.paymentLink || null,
+      groupBookingId: b.groupBookingId || null,
+      groupName: b.groupName || null,
     };
   });
 
