@@ -109,4 +109,56 @@ export class RemotePrroSigner implements PrroSigner {
   }
 }
 
-export const prroSigner: PrroSigner = new RemotePrroSigner();
+const MOCK_PREFIX = Buffer.from("MAISON-MOCK-CADES\n", "latin1");
+
+/**
+ * Development / CI signer (PRRO_MODE=mock). It only wraps the content in a
+ * recognizable envelope: the fiscal server rejects it, and the mock fiscal
+ * server accepts only this envelope, so mock documents can never become
+ * fiscal by accident.
+ */
+export class MockPrroSigner implements PrroSigner {
+  async sign(keyId: string, content: Buffer): Promise<Buffer> {
+    if (!keyId) throw new PrroSigningError("Invalid signer key ID");
+    const header = Buffer.from(`${keyId}\n`, "utf8");
+    return Buffer.concat([MOCK_PREFIX, header, content]);
+  }
+
+  async authorize(keyId: string): Promise<{ publicKeyId: string }> {
+    if (!keyId) throw new PrroSigningError("Invalid signer key ID");
+    return { publicKeyId: `mock:${keyId}` };
+  }
+
+  async verify(signedContent: Buffer): Promise<Buffer> {
+    return unwrapMockSignature(signedContent).content;
+  }
+}
+
+export function isMockSignature(signed: Buffer): boolean {
+  return signed.subarray(0, MOCK_PREFIX.length).equals(MOCK_PREFIX);
+}
+
+export function unwrapMockSignature(signed: Buffer): { keyId: string; content: Buffer } {
+  if (!isMockSignature(signed)) throw new PrroSigningError("Not a mock PRRO signature");
+  const rest = signed.subarray(MOCK_PREFIX.length);
+  const newline = rest.indexOf(0x0a);
+  if (newline < 0) throw new PrroSigningError("Malformed mock PRRO signature");
+  return { keyId: rest.subarray(0, newline).toString("utf8"), content: rest.subarray(newline + 1) };
+}
+
+export type PrroMode = "production" | "mock";
+
+/** PRRO_MODE=mock uses the mock signer and the in-process mock fiscal server. */
+export function prroMode(): PrroMode {
+  return process.env.PRRO_MODE === "mock" ? "mock" : "production";
+}
+
+const remoteSigner = new RemotePrroSigner();
+const mockSigner = new MockPrroSigner();
+
+/** Resolved per call so tests and deployments can switch PRRO_MODE. */
+export const prroSigner: PrroSigner = {
+  sign: (...args) => (prroMode() === "mock" ? mockSigner : remoteSigner).sign(...args),
+  authorize: (...args) => (prroMode() === "mock" ? mockSigner : remoteSigner).authorize(...args),
+  verify: (...args) => (prroMode() === "mock" ? mockSigner : remoteSigner).verify(...args),
+};

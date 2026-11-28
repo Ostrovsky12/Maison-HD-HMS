@@ -13,18 +13,9 @@ const isolation = vi.hoisted(() => {
   return { schema, previousOptions };
 });
 
-vi.mock("../services/prro-signer.js", () => ({
-  prroSigner: { sign: vi.fn() },
-}));
-// XML conformance has its own suite. This suite isolates payment allocation
-// and submission state transitions, not the external XML validation boundary.
-vi.mock("../services/prro-xsd.js", () => ({
-  validateAgainstOfficialDpsXsd: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock("../services/dps-prro.js", async importOriginal => {
-  const actual = await importOriginal<typeof import("../services/dps-prro.js")>();
-  return { ...actual, dpsPrroClient: { sendCheck: vi.fn() } };
-});
+// The whole PRRO path runs for real (XML, official XSD, windows-1251, the
+// mock signer envelope) against the in-process DPS fiscal-server emulator.
+process.env.PRRO_MODE = "mock";
 
 import { pool } from "@workspace/db";
 import paymentsRouter from "../routes/payment-layer.js";
@@ -33,7 +24,8 @@ import spaRouter from "../routes/spa.js";
 import { submitDocument } from "../routes/prro.js";
 import { signToken } from "../lib/auth.js";
 import { orchestrateFiscalization } from "../services/prro-orchestrator.js";
-import { DpsPrroError, dpsPrroClient } from "../services/dps-prro.js";
+import { mockFiscalServer } from "../services/dps-fiscal-server-mock.js";
+import { setFiscalTransportForTests } from "../services/prro-engine.js";
 import { prroSigner } from "../services/prro-signer.js";
 import { provisionPaymentFixture } from "./helpers/payment-postgres-fixture.js";
 
@@ -46,8 +38,8 @@ const admin = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
   options: "-c search_path=pg_catalog",
 });
-const sign = vi.mocked(prroSigner.sign);
-const send = vi.mocked(dpsPrroClient.sendCheck);
+const sign = vi.spyOn(prroSigner, "sign");
+const send = vi.spyOn(mockFiscalServer, "sendDocument");
 const testKey = "synthetic-liqpay-key-not-a-real-credential";
 let org: number;
 let user: number;
@@ -144,11 +136,14 @@ describe("PostgreSQL payment/fiscal concurrency (real routes, locks and SQL)", (
        VALUES ($1,'Hotel','12345678',$2),($1,'Restaurant','87654321',$2) RETURNING id`, [org, testKey],
     );
     [sellerA, sellerB] = sellers.rows.map(row => row.id);
-    for (const seller of [sellerA, sellerB]) {
+    for (const [index, seller] of [sellerA, sellerB].entries()) {
+      const fiscalNumber = `40001234${50 + index}`;
       const register = (await pool.query(
-        `INSERT INTO prro_registers(organization_id,legal_entity_id,name,device_id,fiscal_number,status)
-         VALUES ($1,$2,'Test register',$3,'4000123456','active') RETURNING id`, [org, seller, randomUUID()],
+        `INSERT INTO prro_registers(organization_id,legal_entity_id,name,device_id,fiscal_number,cash_desk_number,status)
+         VALUES ($1,$2,'Test register',$3,$4,'1','active') RETURNING id`, [org, seller, randomUUID(), fiscalNumber],
       )).rows[0].id;
+      // The shift was opened on the (emulated) fiscal server before this suite.
+      Object.assign(mockFiscalServer.register(fiscalNumber), { shiftOpen: true, testing: true });
       await pool.query(
         `INSERT INTO prro_shifts(organization_id,legal_entity_id,register_id,signer_key_id,status,opened_at)
          VALUES ($1,$2,$3,'synthetic-key-id','open',now())`, [org, seller, register],
@@ -157,10 +152,9 @@ describe("PostgreSQL payment/fiscal concurrency (real routes, locks and SQL)", (
   }, 60_000);
 
   beforeEach(() => {
-    sign.mockReset().mockImplementation(async (_key, content) => Buffer.from(content));
-    send.mockReset().mockImplementation(async () => ({
-      id: `TEST-${randomUUID()}`, status: 1,
-    }));
+    setFiscalTransportForTests(mockFiscalServer);
+    sign.mockClear();
+    send.mockClear();
   });
 
   afterAll(async () => {
@@ -349,17 +343,18 @@ describe("PostgreSQL payment/fiscal concurrency (real routes, locks and SQL)", (
       expect(error.message).toContain("іншим процесом");
     }));
     const saved = (await pool.query("SELECT * FROM fiscal_documents WHERE id=$1", [doc.id])).rows[0];
-    expect(saved).toMatchObject({ status: "fiscalized", attempt_count: 2, idempotency_key: doc.idempotency_key, local_number: doc.local_number });
+    expect(saved).toMatchObject({ status: "fiscalized", attempt_count: 2, idempotency_key: doc.idempotency_key });
+    expect(saved.local_number).toBeGreaterThan(0);
     expect(send).toHaveBeenCalledTimes(1);
     expect(await documents(doc.idempotency_key)).toHaveLength(1);
   });
 
   it("retries a retryable provider failure without creating another payment event or seller document", async () => {
     const id = await invoice([{ name: "Hotel", amount: 100, legalEntityId: sellerA }]);
-    send.mockRejectedValueOnce(new DpsPrroError("Synthetic provider overload", 8, true));
+    mockFiscalServer.failNext("not_sent");
     const failed = await payInvoice(id, 100);
     expect(failed.status).toBe(200);
-    expect(failed.body.fiscalization.error).toBe("Synthetic provider overload");
+    expect(failed.body.fiscalization.error).toContain("Фіскальний сервер недоступний");
     const [event] = await events(`invoice:${id}`);
     expect(event.delta_amount).toBe("100.00");
     const [pending] = await assertAllocation(event, [[sellerA, 10000]], "pending_retry");
@@ -369,33 +364,48 @@ describe("PostgreSQL payment/fiscal concurrency (real routes, locks and SQL)", (
     responses.forEach(assertPaymentResponse);
     expect(await events(`invoice:${id}`)).toHaveLength(1);
     const [fiscalized] = await assertAllocation(event, [[sellerA, 10000]], "fiscalized");
-    expect(fiscalized).toMatchObject({
-      id: pending.id, content_hash: pending.content_hash, local_number: pending.local_number, attempt_count: 2,
-    });
+    expect(fiscalized).toMatchObject({ id: pending.id, content_hash: pending.content_hash, attempt_count: 2 });
+    // The unsent attempt did not consume a local number.
+    expect(pending.local_number).toBeNull();
+    expect(fiscalized.local_number).toBeGreaterThan(0);
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it("does not retry an uncertain DPS outcome even when concurrent callers replay the document", async () => {
+  it("never blindly resends an uncertain outcome: concurrent replays reconcile it with DPS once", async () => {
     const doc = await draft();
-    send.mockRejectedValueOnce(new DpsPrroError("Synthetic timeout after send"));
-    await expect(submitDocument(org, doc.id)).rejects.toThrow("Synthetic timeout");
+    mockFiscalServer.failNext("unknown_after_commit");
+    await expect(submitDocument(org, doc.id)).rejects.toThrow("timeout");
     const before = (await pool.query("SELECT * FROM fiscal_documents WHERE id=$1", [doc.id])).rows[0];
     expect(before).toMatchObject({ status: "outcome_unknown", attempt_count: 1 });
     const attempts = await Promise.allSettled(Array.from({ length: 8 }, () => submitDocument(org, doc.id)));
-    expect(attempts.every(result => result.status === "rejected")).toBe(true);
+    expect(attempts.every(result => result.status === "fulfilled")).toBe(true);
     const after = (await pool.query("SELECT * FROM fiscal_documents WHERE id=$1", [doc.id])).rows[0];
-    expect(after).toEqual(before);
+    // DPS registered it: the fiscal number comes from DocumentInfoByLocalNum.
+    expect(after).toMatchObject({ status: "fiscalized", local_number: before.local_number, signed_payload: before.signed_payload });
+    expect(after.fiscal_number).toBeTruthy();
     expect(send).toHaveBeenCalledTimes(1);
-    expect(sign).toHaveBeenCalledTimes(1);
     expect(await documents(doc.idempotency_key)).toHaveLength(1);
+  });
+
+  it("resends the identical signed bytes when DPS confirms it never registered the document", async () => {
+    const doc = await draft();
+    mockFiscalServer.failNext("unknown_before_commit");
+    await expect(submitDocument(org, doc.id)).rejects.toThrow("timeout");
+    const before = (await pool.query("SELECT * FROM fiscal_documents WHERE id=$1", [doc.id])).rows[0];
+    expect(before.status).toBe("outcome_unknown");
+    await submitDocument(org, doc.id);
+    const after = (await pool.query("SELECT * FROM fiscal_documents WHERE id=$1", [doc.id])).rows[0];
+    expect(after).toMatchObject({ status: "fiscalized", local_number: before.local_number, signed_payload: before.signed_payload });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[0][0].equals(send.mock.calls[1][0])).toBe(true);
   });
 
   it("replays invoice callbacks after an uncertain outcome without submitting again or changing the original allocation", async () => {
     const id = await invoice([{ name: "Hotel", amount: 100, legalEntityId: sellerA }]);
-    send.mockRejectedValueOnce(new DpsPrroError("Synthetic timeout after acceptance"));
+    mockFiscalServer.failNext("unknown_after_commit");
     const failed = await payInvoice(id, 100);
     expect(failed.status).toBe(200);
-    expect(failed.body.fiscalization.error).toBe("Synthetic timeout after acceptance");
+    expect(failed.body.fiscalization.error).toContain("timeout");
     const [event] = await events(`invoice:${id}`);
     const [before] = await assertAllocation(event, [[sellerA, 10000]], "outcome_unknown");
     const responses = await burst(() => payInvoice(id, 100));

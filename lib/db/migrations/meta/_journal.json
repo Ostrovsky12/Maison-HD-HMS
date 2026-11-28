@@ -123,6 +123,14 @@
       "tag": "0015_qr_waiter_confirmation",
       "scope": "fb",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1793890000005,
+      "tag": "0016_prro_fiscal_server",
+      "scope": "prro",
+      "breakpoints": true
     }
   ]
 }

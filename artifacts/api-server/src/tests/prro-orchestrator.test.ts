@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allocatePositiveFiscalItems, assertAmountConservation, calculatePaymentDelta, normalizeFiscalItems } from "../services/prro-orchestrator.js";
+import { allocatePositiveFiscalItems, assertAmountConservation, calculatePaymentDelta, normalizeFiscalItems, splitPayments } from "../services/prro-orchestrator.js";
 import { decideFiscalization } from "../services/prro-policy.js";
 
 describe("shared PRRO orchestration boundary", () => {
@@ -67,5 +67,33 @@ describe("shared PRRO orchestration boundary", () => {
     expect(allocated.every(item => Number(item.amount) > 0)).toBe(true);
     expect(allocated.reduce((sum, item) => sum + Number(item.amount), 0)).toBe(33.33);
     expect(allocated.map(item => item.taxCode)).toEqual(["A", "B"]);
+  });
+
+  it("keeps real quantity and price when the whole amount is paid", () => {
+    const allocated = allocatePositiveFiscalItems([
+      { name: "Кава", quantity: 2, unitPrice: 50, amount: 100, legalEntityId: 11 },
+      { name: "Круасан", quantity: 3, unitPrice: 30, amount: 90, legalEntityId: 11 },
+    ], 190);
+    expect(allocated.map(item => [item.quantity, item.unitPrice, item.amount])).toEqual([[2, 50, 100], [3, 30, 90]]);
+  });
+
+  it("keeps quantity in a partial allocation when it divides evenly", () => {
+    const allocated = allocatePositiveFiscalItems([
+      { name: "Кава", quantity: 2, unitPrice: 50, amount: 100, legalEntityId: 11 },
+      { name: "Вода", quantity: 1, unitPrice: 100, amount: 100, legalEntityId: 22 },
+    ], 100);
+    expect(allocated).toEqual([
+      expect.objectContaining({ name: "Кава", quantity: 2, unitPrice: 25, amount: 50 }),
+      expect.objectContaining({ name: "Вода", quantity: 1, unitPrice: 50, amount: 50 }),
+    ]);
+  });
+
+  it("splits a mixed payment between sellers to the kopeck", () => {
+    const split = splitPayments([{ channel: "cash", amount: 70 }, { channel: "pos_card", amount: 30.01 }], [6000, 4001]);
+    expect(split).toHaveLength(2);
+    const sums = split!.map(parts => parts.reduce((sum, part) => sum + Math.round(part.amount * 100), 0));
+    expect(sums).toEqual([6000, 4001]);
+    const cash = split!.flat().filter(part => part.channel === "cash").reduce((sum, part) => sum + Math.round(part.amount * 100), 0);
+    expect(cash).toBe(7000);
   });
 });
