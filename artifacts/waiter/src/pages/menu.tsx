@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, cancelOrderItem } from "@/lib/api";
 import {
   ArrowLeft, Plus, CheckCircle2, Loader2, Search,
   Leaf, Star, X, ChevronRight, Trash2, Receipt, Store,
@@ -100,8 +100,9 @@ export default function MenuPage() {
   // ── Remove item ──
   const removeItem = useMutation({
     mutationFn: (itemId: number) =>
-      apiFetch(`/fb/order-items/${itemId}`, { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) }),
+      cancelOrderItem(itemId),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["waiter-order", orderId] }),
+    onError: (e: any) => window.alert(e?.message || "Не вдалося скасувати страву"),
   });
 
   function openPortionPicker(item: any) {

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import { useToast } from "@/hooks/use-toast";
 import { format, differenceInDays } from "date-fns";
 import { uk } from "date-fns/locale";
@@ -185,7 +186,6 @@ ${guestUrl}
     window.open(url, "_blank");
   };
 
-  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(guestUrl)}&bgcolor=ffffff&color=1e40af&qzone=1`;
 
   return createPortal(
     <div className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center">
@@ -216,7 +216,7 @@ ${guestUrl}
 
           {/* Link + QR */}
           <div className="bg-indigo-50 border border-indigo-100 rounded-2xl p-4 flex gap-4 items-center">
-            <img src={qrUrl} alt="QR" className="w-20 h-20 rounded-xl shrink-0 bg-white p-1 shadow-sm" />
+            <QRCodeSVG value={guestUrl} size={72} fgColor="#1e40af" className="w-20 h-20 rounded-xl shrink-0 bg-white p-1 shadow-sm" />
             <div className="flex-1 min-w-0 space-y-2">
               <p className="text-xs font-semibold text-indigo-700">Гостьовий портал</p>
               <p className="text-[11px] text-indigo-500 break-all font-mono">{guestUrl}</p>

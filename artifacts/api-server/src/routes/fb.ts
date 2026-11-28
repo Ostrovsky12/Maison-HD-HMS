@@ -1,4 +1,6 @@
 import { Router } from "express";
+import crypto from "node:crypto";
+import { nextCounterValue } from "../lib/document-numbering.js";
 import { db, pool } from "@workspace/db";
 import { fbCategoriesTable, fbItemsTable, fbTablesTable, fbOrdersTable, fbOrderItemsTable } from "@workspace/db";
 import { eq, and, desc, asc, sql, gte, lte, ne } from "drizzle-orm";
@@ -75,6 +77,37 @@ router.use(async (req: any, res: any, next: any) => {
 
 // ─── Role helpers ─────────────────────────────────────────────────────────────
 const CASHIER_ROLES = ["cashier", "manager", "owner", "super_admin"];
+
+const ITEM_STATUSES = ["pending", "cooking", "ready", "served", "cancelled"];
+const PREPARED_ITEM_STATUSES = ["cooking", "ready", "served"];
+const CLOSED_ORDER_STATUSES = ["billed", "cancelled"];
+const FB_MANAGER_ROLES = ["manager", "owner", "super_admin"];
+
+/**
+ * Who approves a sensitive POS action: the signed-in manager themself, or a
+ * POS staff member whose PIN was entered (manager role or can_cancel_items).
+ * Returns who approved, or null.
+ */
+type Approval = { userId: number | null; staffId: number | null };
+async function managerApproval(client: any, req: any, orgId: number, pin: unknown): Promise<Approval | null> {
+  if (FB_MANAGER_ROLES.includes(req.user?.role)) return { userId: Number(req.user?.userId) || null, staffId: null };
+  if (!pin || !/^\d{4,8}$/.test(String(pin))) return null;
+  const hash = crypto.createHash("sha256").update(String(pin)).digest("hex");
+  try {
+    await client.query("SAVEPOINT manager_pin");
+    const { rows } = await client.query(
+      `SELECT id FROM fb_staff WHERE organization_id = $1 AND pin_hash = $2 AND is_active IS NOT FALSE
+          AND (role IN ('manager', 'admin', 'owner') OR (permissions->>'can_cancel_items')::boolean IS TRUE)
+        LIMIT 1`,
+      [orgId, hash],
+    );
+    await client.query("RELEASE SAVEPOINT manager_pin");
+    return rows[0] ? { userId: null, staffId: Number(rows[0].id) } : null;
+  } catch {
+    await client.query("ROLLBACK TO SAVEPOINT manager_pin").catch(() => {});
+    return null; // no POS staff table on this install
+  }
+}
 
 const checkRole = (req: any, res: any, allowed: string[]): boolean => {
   const role = req.user?.role || "";
@@ -1019,31 +1052,94 @@ router.get("/kitchen", requireAuth, async (req: any, res) => {
 
 // ─── Update order item status ─────────────────────────────────────────────────
 router.patch("/order-items/:id", requireAuth, async (req: any, res) => {
+  const orgId = getOrg(req);
+  const itemId = parseInt(req.params.id);
+  const { status, reason, managerPin } = req.body ?? {};
+  if (!ITEM_STATUSES.includes(status)) return res.status(400).json({ error: "Невідомий статус страви" });
+  const client = await pool.connect();
+  let tx = false;
   try {
-    const orgId = getOrg(req);
-    const { status } = req.body;
-    const db_ = (db as any).$client;
+    await client.query("BEGIN"); tx = true;
+    const { rows: [cur] } = await client.query(
+      `SELECT oi.id, oi.order_id, oi.status::text AS status, o.status::text AS order_status
+         FROM fb_order_items oi JOIN fb_orders o ON o.id = oi.order_id AND o.organization_id = oi.organization_id
+        WHERE oi.id = $1 AND oi.organization_id = $2
+        FOR UPDATE OF oi, o`,
+      [itemId, orgId],
+    );
+    if (!cur) { await client.query("ROLLBACK"); tx = false; return res.status(404).json({ error: "Позицію не знайдено" }); }
+    if (CLOSED_ORDER_STATUSES.includes(cur.order_status)) {
+      await client.query("ROLLBACK"); tx = false;
+      return res.status(409).json({ error: "Замовлення вже закрите. Для оплаченого чека оформіть повернення.", code: "ORDER_CLOSED" });
+    }
 
+    if (status === "cancelled") {
+      if (cur.status === "cancelled") {
+        await client.query("ROLLBACK"); tx = false;
+        return res.json({ item: { id: cur.id, order_id: cur.order_id, status: "cancelled" } });
+      }
+      // A dish that already went to the kitchen costs food: reason + manager.
+      let approvedBy: Approval | null = null;
+      if (PREPARED_ITEM_STATUSES.includes(cur.status)) {
+        if (!reason || !String(reason).trim()) {
+          await client.query("ROLLBACK"); tx = false;
+          return res.status(400).json({ error: "Вкажіть причину скасування страви, яку вже готують", code: "REASON_REQUIRED" });
+        }
+        approvedBy = await managerApproval(client, req, orgId, managerPin);
+        if (approvedBy === null) {
+          await client.query("ROLLBACK"); tx = false;
+          return res.status(403).json({ error: "Скасування приготованої страви підтверджує менеджер (PIN)", code: "MANAGER_APPROVAL_REQUIRED" });
+        }
+      }
+      const { rows: [item] } = await client.query(
+        `UPDATE fb_order_items SET status = 'cancelled', cancel_reason = $3, cancelled_at = NOW(),
+            cancelled_by = $4, cancel_approved_by = $5, cancel_approved_staff_id = $6
+          WHERE id = $1 AND organization_id = $2
+          RETURNING id, order_id, status, sent_at, ready_at, served_at, cancel_reason`,
+        [itemId, orgId, reason ? String(reason).trim().slice(0, 500) : null, req.user?.userId ?? null,
+          approvedBy?.userId ?? null, approvedBy?.staffId ?? null],
+      );
+      const { rows: [tot] } = await client.query(
+        `UPDATE fb_orders SET total_amount = (
+            SELECT COALESCE(SUM(total_price), 0) FROM fb_order_items
+             WHERE order_id = $1 AND organization_id = $2 AND status != 'cancelled'),
+          updated_at = NOW()
+         WHERE id = $1 AND organization_id = $2 RETURNING total_amount`,
+        [cur.order_id, orgId],
+      );
+      await client.query("COMMIT"); tx = false;
+      return res.json({ item, newTotal: tot?.total_amount ?? null });
+    }
+
+    if (cur.status === "cancelled") {
+      await client.query("ROLLBACK"); tx = false;
+      return res.status(409).json({ error: "Страву скасовано", code: "ITEM_CANCELLED" });
+    }
     const setClauses: string[] = [`status = $1`];
-    const vals: any[] = [status];
     if (status === "cooking") setClauses.push("sent_at = NOW()");
     if (status === "ready")   setClauses.push("ready_at = NOW()");
     if (status === "served")  setClauses.push("served_at = NOW()");
-    vals.push(parseInt(req.params.id)); vals.push(orgId);
-
-    const { rows: [item] } = await db_.query(
+    const { rows: [item] } = await client.query(
       `UPDATE fb_order_items SET ${setClauses.join(", ")}
        WHERE id = $2 AND organization_id = $3
-         AND ($1='cancelled' OR (
-           (NOT requires_confirmation OR confirmed_at IS NOT NULL)
-           AND NOT EXISTS (SELECT 1 FROM fb_orders qo WHERE qo.id=fb_order_items.order_id
-             AND qo.organization_id=$3 AND qo.status='new_guest')))
+         AND (NOT requires_confirmation OR confirmed_at IS NOT NULL)
+         AND NOT EXISTS (SELECT 1 FROM fb_orders qo WHERE qo.id=fb_order_items.order_id
+           AND qo.organization_id=$3 AND qo.status='new_guest')
        RETURNING id, order_id, status, sent_at, ready_at, served_at`,
-      vals
+      [status, itemId, orgId],
     );
-    if (!item) return res.status(409).json({ error: "Страва ще не підтверджена офіціантом або вже недоступна." });
+    if (!item) {
+      await client.query("ROLLBACK"); tx = false;
+      return res.status(409).json({ error: "Страва ще не підтверджена офіціантом або вже недоступна." });
+    }
+    await client.query("COMMIT"); tx = false;
     res.json({ item });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) {
+    if (tx) await client.query("ROLLBACK").catch(() => {});
+    res.status(500).json({ error: e.message });
+  } finally {
+    client.release();
+  }
 });
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1469,93 +1565,126 @@ router.post("/orders/:id/pay", requireAuth, async (req: any, res) => {
       : (paidAmount ?? undefined);
     const db_ = (db as any).$client;
 
-    // Get order
-    const orderRow = await db_.query(
-      `SELECT * FROM fb_orders WHERE id = $1 AND organization_id = $2`, [orderId, orgId]
-    );
-    if (!orderRow.rows.length) { res.status(404).json({ error: "Order not found" }); return; }
-    const order = orderRow.rows[0];
-
-    if (order.status === "billed" || order.status === "cancelled") {
-      res.status(400).json({ error: "Order already closed" }); return;
-    }
-
-    const baseAmount  = Number(order.total_amount) - Number(discountAmount);
-    const tip         = Number(tipAmount) || 0;
-    const finalAmount = baseAmount + tip;
-    const resolvedPaidAmount = effectivePaidAmount ?? finalAmount;
-
-    // Generate receipt number
-    const cnt = await db_.query(
-      `SELECT COUNT(*)::int AS cnt FROM fb_orders WHERE organization_id = $1 AND receipt_number IS NOT NULL`, [orgId]
-    );
-    const receiptNum = `R-${orgId}-${String((cnt.rows[0]?.cnt || 0) + 1).padStart(5, "0")}`;
-
-    // Calculate excise total from alcohol items
-    const exciseItemsRow = await db_.query(
-      `SELECT oi.quantity,
-              CASE WHEN fi.is_alcohol AND fi.volume_l IS NOT NULL AND er.rate_per_liter IS NOT NULL
-                   THEN ROUND(fi.volume_l * er.rate_per_liter, 4)
-                   ELSE 0 END AS excise_per_unit
-       FROM fb_order_items oi
-       LEFT JOIN fb_items fi ON fi.id = oi.item_id
-       LEFT JOIN fb_excise_rates er ON er.group_key = fi.excise_group
-       WHERE oi.order_id = $1`, [orderId]
-    );
-    const exciseTotal = exciseItemsRow.rows.reduce((sum: number, row: any) => {
-      return sum + (parseFloat(row.excise_per_unit) || 0) * (parseInt(row.quantity) || 1);
-    }, 0);
-
-    // Update order (includes tip + legal entity + excise_total + mixed payment)
-    const r = await db_.query(
-      `UPDATE fb_orders SET
-         status = 'billed', paid_amount = $1, payment_method = $2,
-         discount_amount = $3, receipt_number = $4, closed_at = NOW(),
-         tip_amount = $5, tip_pct = $6,
-         legal_entity_id = COALESCE($7, legal_entity_id),
-         notes = COALESCE($8, notes),
-         discount_label = COALESCE($11, discount_label),
-         excise_total = $12,
-         payment_details = COALESCE($13::jsonb, payment_details),
-         updated_at = NOW()
-       WHERE id = $9 AND organization_id = $10 RETURNING *`,
-      [resolvedPaidAmount, effectiveMethod, discountAmount, receiptNum,
-       tip, tipPct || 0, legalEntityId || null, notes || null, orderId, orgId,
-       discountLabel || null, Math.round(exciseTotal * 100) / 100,
-       isMixed ? JSON.stringify(payments) : null]
-    );
-
-    // Free the table
-    if (order.table_id) {
-      await db_.query(
-        `UPDATE restaurant_tables SET status = 'free', current_order_id = NULL, updated_at = NOW()
-         WHERE id = $1 AND organization_id = $2`, [order.table_id, orgId]
+    // Payment, receipt number, table and cashbox move together: one
+    // transaction with the order row locked, so a double click or two
+    // cashiers can't bill the same order twice or reuse a receipt number.
+    const payClient = await pool.connect();
+    let order: any;
+    let updatedOrder: any;
+    let receiptNum = "";
+    let baseAmount = 0, tip = 0, finalAmount = 0, resolvedPaidAmount = 0;
+    try {
+      await payClient.query("BEGIN");
+      const orderRow = await payClient.query(
+        `SELECT * FROM fb_orders WHERE id = $1 AND organization_id = $2 FOR UPDATE`, [orderId, orgId]
       );
-    }
+      if (!orderRow.rows.length) {
+        await payClient.query("ROLLBACK");
+        res.status(404).json({ error: "Order not found" }); return;
+      }
+      order = orderRow.rows[0];
+      if (order.status === "billed" || order.status === "cancelled") {
+        await payClient.query("ROLLBACK");
+        res.status(409).json({ error: "Замовлення вже закрите", code: "ORDER_CLOSED", receiptNumber: order.receipt_number ?? null }); return;
+      }
 
-    // Update cashbox session — only cash portions count
-    // Filter by legal_entity_id so cash goes to the right session (ТОВ / ФОП)
-    const cashboxEntityId = legalEntityId || null;
-    if (isMixed) {
-      const cashEntry = payments.find((p: any) => p.method === "cash");
-      if (cashEntry) {
-        await db_.query(
+      // Total from live (non-cancelled) items, not a possibly stale header.
+      const live = await payClient.query(
+        `SELECT COALESCE(SUM(total_price), 0)::numeric AS total, COUNT(*)::int AS n FROM fb_order_items
+          WHERE order_id = $1 AND organization_id = $2 AND status != 'cancelled'`, [orderId, orgId]
+      );
+      const liveTotal = Number(live.rows[0].total);
+      if (Number(live.rows[0].n) > 0 && Math.abs(liveTotal - Number(order.total_amount)) > 0.004) {
+        await payClient.query(`UPDATE fb_orders SET total_amount = $1 WHERE id = $2`, [liveTotal.toFixed(2), orderId]);
+        order.total_amount = liveTotal.toFixed(2);
+      }
+
+      baseAmount  = Number(order.total_amount) - Number(discountAmount);
+      tip         = Number(tipAmount) || 0;
+      finalAmount = baseAmount + tip;
+      resolvedPaidAmount = effectivePaidAmount ?? finalAmount;
+
+      // Sequential receipt number (continues the old R-<org>-NNNNN series).
+      const seq = await nextCounterValue(payClient, orgId, "fb_receipt", 0, async () => {
+        const { rows } = await payClient.query(
+          `SELECT COALESCE(MAX((regexp_match(receipt_number, '^R-[0-9]+-([0-9]+)$'))[1]::int), 0) AS n
+             FROM fb_orders WHERE organization_id = $1 AND receipt_number LIKE 'R-%'`, [orgId]
+        );
+        return Number(rows[0]?.n ?? 0);
+      });
+      receiptNum = `R-${orgId}-${String(seq).padStart(5, "0")}`;
+
+      // Calculate excise total from alcohol items (cancelled items excluded)
+      const exciseItemsRow = await payClient.query(
+        `SELECT oi.quantity,
+                CASE WHEN fi.is_alcohol AND fi.volume_l IS NOT NULL AND er.rate_per_liter IS NOT NULL
+                     THEN ROUND(fi.volume_l * er.rate_per_liter, 4)
+                     ELSE 0 END AS excise_per_unit
+         FROM fb_order_items oi
+         LEFT JOIN fb_items fi ON fi.id = oi.item_id
+         LEFT JOIN fb_excise_rates er ON er.group_key = fi.excise_group
+         WHERE oi.order_id = $1 AND oi.status != 'cancelled'`, [orderId]
+      );
+      const exciseTotal = exciseItemsRow.rows.reduce((sum: number, row: any) => {
+        return sum + (parseFloat(row.excise_per_unit) || 0) * (parseInt(row.quantity) || 1);
+      }, 0);
+
+      // Update order (includes tip + legal entity + excise_total + mixed payment)
+      const r = await payClient.query(
+        `UPDATE fb_orders SET
+           status = 'billed', paid_amount = $1, payment_method = $2,
+           discount_amount = $3, receipt_number = $4, closed_at = NOW(),
+           tip_amount = $5, tip_pct = $6,
+           legal_entity_id = COALESCE($7, legal_entity_id),
+           notes = COALESCE($8, notes),
+           discount_label = COALESCE($11, discount_label),
+           excise_total = $12,
+           payment_details = COALESCE($13::jsonb, payment_details),
+           updated_at = NOW()
+         WHERE id = $9 AND organization_id = $10 AND status NOT IN ('billed', 'cancelled') RETURNING *`,
+        [resolvedPaidAmount, effectiveMethod, discountAmount, receiptNum,
+         tip, tipPct || 0, legalEntityId || null, notes || null, orderId, orgId,
+         discountLabel || null, Math.round(exciseTotal * 100) / 100,
+         isMixed ? JSON.stringify(payments) : null]
+      );
+      updatedOrder = r.rows[0];
+
+      // Free the table
+      if (order.table_id) {
+        await payClient.query(
+          `UPDATE restaurant_tables SET status = 'free', current_order_id = NULL, updated_at = NOW()
+           WHERE id = $1 AND organization_id = $2`, [order.table_id, orgId]
+        );
+      }
+
+      // Update cashbox session — only cash portions count
+      // Filter by legal_entity_id so cash goes to the right session (ТОВ / ФОП)
+      const cashboxEntityId = legalEntityId || null;
+      if (isMixed) {
+        const cashEntry = payments.find((p: any) => p.method === "cash");
+        if (cashEntry) {
+          await payClient.query(
+            `UPDATE cashbox_sessions SET cash_in = cash_in + $1, expected_balance = expected_balance + $1
+             WHERE organization_id = $2 AND status = 'open'
+               AND legal_entity_id IS NOT DISTINCT FROM $3`,
+            [Number(cashEntry.amount), orgId, cashboxEntityId]
+          );
+        }
+      } else if (effectiveMethod === "cash") {
+        await payClient.query(
           `UPDATE cashbox_sessions SET cash_in = cash_in + $1, expected_balance = expected_balance + $1
            WHERE organization_id = $2 AND status = 'open'
              AND legal_entity_id IS NOT DISTINCT FROM $3`,
-          [Number(cashEntry.amount), orgId, cashboxEntityId]
+          [resolvedPaidAmount, orgId, cashboxEntityId]
         );
       }
-    } else if (effectiveMethod === "cash") {
-      await db_.query(
-        `UPDATE cashbox_sessions SET cash_in = cash_in + $1, expected_balance = expected_balance + $1
-         WHERE organization_id = $2 AND status = 'open'
-           AND legal_entity_id IS NOT DISTINCT FROM $3`,
-        [resolvedPaidAmount, orgId, cashboxEntityId]
-      );
+      await payClient.query("COMMIT");
+    } catch (txErr) {
+      await payClient.query("ROLLBACK").catch(() => {});
+      throw txErr;
+    } finally {
+      payClient.release();
     }
-
-    const updatedOrder = r.rows[0];
 
     // ── Shared PRRO orchestration (one document per seller) ─────────────────
     let fiscalResult: any = null;
@@ -1566,7 +1695,7 @@ router.post("/orders/:id/pay", requireAuth, async (req: any, res) => {
                 fi.vat_rate, fi.uktzed_code
            FROM fb_order_items oi
            LEFT JOIN fb_items fi ON fi.id = oi.item_id
-          WHERE oi.order_id = $1 AND oi.organization_id = $2
+          WHERE oi.order_id = $1 AND oi.organization_id = $2 AND oi.status != 'cancelled'
           ORDER BY oi.id`, [orderId, orgId]
       );
       const itemKind = "goods" as const;
@@ -1651,10 +1780,10 @@ router.post("/orders/:id/pay", requireAuth, async (req: any, res) => {
     try {
       // 1. Отримуємо всі позиції замовлення
       const itemsRow = await db_.query(
-        `SELECT oi.item_id, oi.quantity, oi.name
+        `SELECT oi.item_id, oi.quantity, oi.name, oi.modifiers
          FROM fb_order_items oi
-         WHERE oi.order_id = $1`,
-        [orderId]
+         WHERE oi.order_id = $1 AND oi.organization_id = $2 AND oi.status != 'cancelled'`,
+        [orderId, orgId]
       );
       const orderItems = itemsRow.rows;
 
@@ -1809,7 +1938,7 @@ router.post("/orders/:id/pay", requireAuth, async (req: any, res) => {
             [
               orgId,
               `Авто-списання по замовленню ${receiptNum}`,
-              req.user?.id || null,
+              req.user?.userId ?? req.user?.id ?? null,
             ]
           );
           const writeoffId = woRow.rows[0].id;
@@ -1993,50 +2122,8 @@ router.get("/printers", requireAuth, async (req: any, res) => {
 });
 
 // ── WiFi printer discovery: scan subnet for open port 9100 ──
-router.get("/printers/scan", requireAuth, async (req: any, res) => {
-  try {
-    const subnet = ((req.query.subnet as string) || "192.168.1").trim();
-    if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(subnet)) {
-      return res.status(400).json({ error: "Невірний формат підмережі. Використовуйте формат: 192.168.1" });
-    }
-
-    const net = await import("net");
-    const PORTS = [9100, 9101]; // thermal printer ports
-    const TIMEOUT_MS = 400;
-    const CONCURRENCY = 40;
-
-    const probeIp = (ip: string): Promise<{ ip: string; port: number } | null> =>
-      new Promise(resolve => {
-        let resolved = false;
-        const tryPort = (port: number) => new Promise<boolean>(portResolve => {
-          const socket = new (net as any).Socket();
-          socket.setTimeout(TIMEOUT_MS);
-          socket.on("connect", () => { socket.destroy(); portResolve(true); });
-          socket.on("timeout", () => { socket.destroy(); portResolve(false); });
-          socket.on("error", () => { socket.destroy(); portResolve(false); });
-          socket.connect(port, ip);
-        });
-
-        Promise.all(PORTS.map(tryPort)).then(results => {
-          if (resolved) return;
-          resolved = true;
-          const idx = results.findIndex(Boolean);
-          resolve(idx >= 0 ? { ip, port: PORTS[idx] } : null);
-        });
-      });
-
-    const ips = Array.from({ length: 254 }, (_, i) => `${subnet}.${i + 1}`);
-    const found: { ip: string; port: number }[] = [];
-
-    for (let i = 0; i < ips.length; i += CONCURRENCY) {
-      const batch = ips.slice(i, i + CONCURRENCY);
-      const results = await Promise.all(batch.map(probeIp));
-      results.filter(Boolean).forEach(r => found.push(r!));
-    }
-
-    res.json({ found, subnet, scanned: ips.length });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
-});
+// GET /printers/scan was removed: it made the cloud server port-scan arbitrary
+// private subnets (SSRF) and could never reach the hotel's own LAN anyway.
 
 router.post("/printers", requireAuth, async (req: any, res) => {
   try {

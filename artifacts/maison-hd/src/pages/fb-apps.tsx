@@ -16,6 +16,7 @@ import {
   Plus, Trash2, Loader2, AlertTriangle, RefreshCw, Search, Star,
   ChevronRight, Brain, Save, Puzzle, UtensilsCrossed, Sparkles,
 } from "lucide-react";
+import { esc } from "@/lib/print-html";
 
 // ─── API ──────────────────────────────────────────────────────────────────────
 const API_APPS = "/api/fb/apps";
@@ -314,7 +315,7 @@ function PrintCardsTab() {
     if (!toPrint.length) return;
     const printWin = window.open("", "_blank", "width=800,height=600");
     if (!printWin) return;
-    const html = `<!DOCTYPE html><html><head><title>Друк ТК</title><style>body{font-family:Arial,sans-serif;font-size:12px;margin:0}.card{border:1px solid #ccc;padding:16px;margin:8px;display:inline-block;width:300px;vertical-align:top;page-break-inside:avoid}h2{font-size:14px;margin:0 0 8px}table{width:100%;border-collapse:collapse}td{padding:3px 6px;border:1px solid #eee}.label{color:#666}@media print{body{margin:0}}</style></head><body>${toPrint.map(it => `<div class="card"><h2>${it.name}</h2><table><tr><td class="label">Категорія</td><td>${it.category_name||"—"}</td></tr><tr><td class="label">Цех</td><td>${it.workshop_name||"—"}</td></tr><tr><td class="label">Штрихкод</td><td>${it.barcode||"—"}</td></tr><tr><td class="label">Вихід, кг</td><td>${it.weight_g?(it.weight_g/1000).toFixed(3):"—"}</td></tr></table></div>`).join("")}</body></html>`;
+    const html = `<!DOCTYPE html><html><head><title>Друк ТК</title><style>body{font-family:Arial,sans-serif;font-size:12px;margin:0}.card{border:1px solid #ccc;padding:16px;margin:8px;display:inline-block;width:300px;vertical-align:top;page-break-inside:avoid}h2{font-size:14px;margin:0 0 8px}table{width:100%;border-collapse:collapse}td{padding:3px 6px;border:1px solid #eee}.label{color:#666}@media print{body{margin:0}}</style></head><body>${toPrint.map(it => `<div class="card"><h2>${esc(it.name)}</h2><table><tr><td class="label">Категорія</td><td>${esc(it.category_name||"—")}</td></tr><tr><td class="label">Цех</td><td>${esc(it.workshop_name||"—")}</td></tr><tr><td class="label">Штрихкод</td><td>${esc(it.barcode||"—")}</td></tr><tr><td class="label">Вихід, кг</td><td>${it.weight_g?(it.weight_g/1000).toFixed(3):"—"}</td></tr></table></div>`).join("")}</body></html>`;
     printWin.document.write(html);
     printWin.document.close();
     printWin.print();
