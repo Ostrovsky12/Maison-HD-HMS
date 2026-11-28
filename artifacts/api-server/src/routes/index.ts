@@ -158,7 +158,7 @@ router.use("/payment-layer", paymentLayerRouter);
 router.use("/super-admin", superAdminRouter);
 router.use("/security", securityRouter);
 router.use("/reports", reportsRouter);
-router.use("/poster", posterRouter);
+router.use("/poster", requireModule("poster"), posterRouter);
 // Minibar is charged to a room: needs both F&B and PMS.
 router.use("/minibar", requireModule("fb", "pms"), minibarRouter);
 router.use("/packages", packagesRouter);

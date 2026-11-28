@@ -50,8 +50,13 @@ describe("public QR ordering respects the venue's F&B module", () => {
     expect(client.release).toHaveBeenCalled();
   });
 
-  it("does not block the order at the module check when fb is enabled", async () => {
-    entitlements.modules = ["fb"];
+  it("hides the menu when the venue has F&B but not the QR ordering module", async () => {
+    entitlements.modules = ["fb", "fb_pos"];
+    expect((await request(app).get("/api/fb/public/guest-menu?tid=11")).status).toBe(403);
+  });
+
+  it("does not block the order at the module check when QR ordering is enabled", async () => {
+    entitlements.modules = ["fb", "poster", "fb_qr"];
     const res = await request(app).post("/api/fb/public/guest-orders")
       .send({ tableId: 11, items: [{ menuItemId: 1, quantity: 1 }] });
     expect(res.body.error).not.toBe("module_disabled");

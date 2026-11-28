@@ -171,3 +171,39 @@ describe("requireModule middleware", () => {
     expect(db.execute).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("QR ordering and mobile waiter work with Maison POS or Poster", () => {
+  const conf = (plan: string, addons: string[], disabled: string[] = []) =>
+    effectiveModules({ plan, modules_configured: true, module_addons: addons, modules_disabled: disabled });
+
+  it("runs with Poster as the till, without Maison POS", () => {
+    const mods = conf("basic", ["fb", "fb_qr", "fb_waiter"]);
+    expect(mods).toEqual(expect.arrayContaining(["poster", "fb_qr", "fb_waiter"]));
+    expect(mods).not.toContain("fb_pos");
+  });
+
+  it("runs with Maison POS, without Poster", () => {
+    const mods = conf("pos", [], ["poster"]);
+    expect(mods).toEqual(expect.arrayContaining(["fb_pos", "fb_qr", "fb_waiter"]));
+    expect(mods).not.toContain("poster");
+  });
+
+  it("is switched off when there is no till at all, or no F&B", () => {
+    expect(conf("pos", [], ["poster", "fb_pos"])).not.toContain("fb_qr");
+    expect(conf("basic", ["fb_qr", "fb_waiter"])).not.toContain("fb_qr");
+  });
+
+  it("explains the missing till as one choice", () => {
+    expect(unmetDependencies(["fb", "fb_qr"])).toEqual([{ module: "fb_qr", missing: ["fb_pos або poster"] }]);
+  });
+
+  it("keeps Poster independent of F&B (charge to room, sync)", () => {
+    expect(conf("basic", [])).toContain("poster");
+    expect(effectiveModules({ enabled_modules: { fb: false } })).toContain("poster");
+  });
+
+  it("keeps QR and waiter for legacy tenants that had F&B without Maison POS", () => {
+    const mods = effectiveModules({ enabled_modules: ["pms", "fb"] });
+    expect(mods).toEqual(expect.arrayContaining(["fb_qr", "fb_waiter"]));
+  });
+});

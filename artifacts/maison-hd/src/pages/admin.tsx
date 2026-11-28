@@ -554,7 +554,7 @@ function TenantDetailModal({ tenant, onClose, onSaved }: { tenant: any; onClose:
   // Paid modules (server catalog) and settings toggles are edited separately.
   const [modules, setModules] = useState<Record<string, boolean>>({});
   const [settingsFlags, setSettingsFlags] = useState<Record<string, boolean>>({});
-  const [catalog, setCatalog] = useState<{ key: string; label: string; group: string; parent?: string; requires?: string[]; enhances?: string[]; apiEnforced: boolean }[]>([]);
+  const [catalog, setCatalog] = useState<{ key: string; label: string; group: string; parent?: string; requires?: string[]; requiresAny?: string[][]; enhances?: string[]; apiEnforced: boolean }[]>([]);
   const [planModules, setPlanModules] = useState<Record<string, string[]>>({});
   const { toast } = useToast();
 
@@ -781,12 +781,18 @@ function TenantDetailModal({ tenant, onClose, onSaved }: { tenant: any; onClose:
                       {groupItems.map(m => {
                         const on = !!modules[m.key];
                         // Hard dependencies (same rule as the API): parent + requires.
-                        const deps = [...(m.parent ? [m.parent] : []), ...(m.requires || [])];
-                        const missing = deps.filter(d => !modules[d]);
-                        const parentOff = missing.length > 0;
+                        // "One of" groups (e.g. Maison POS or Poster) count as one dependency.
                         const label = (k: string) => catalog.find(c => c.key === k)?.label.split(":")[0] || k;
+                        const anyGroups = m.requiresAny || [];
+                        const depKeys = [...(m.parent ? [m.parent] : []), ...(m.requires || [])];
+                        const deps = [...depKeys.map(label), ...anyGroups.map(g => g.map(label).join(" або "))];
+                        const missing = [
+                          ...depKeys.filter(d => !modules[d]).map(label),
+                          ...anyGroups.filter(g => !g.some(d => modules[d])).map(g => g.map(label).join(" або ")),
+                        ];
+                        const parentOff = missing.length > 0;
                         const tag = on && parentOff
-                          ? `потрібен ${missing.map(label).join(", ")}`
+                          ? `потрібен ${missing.join(", ")}`
                           : inPlan.includes(m.key) ? (on ? "у тарифі" : "вимкнено") : (on ? "докупка" : "");
                         return (
                           <button
@@ -794,7 +800,7 @@ function TenantDetailModal({ tenant, onClose, onSaved }: { tenant: any; onClose:
                             onClick={() => setModules(prev => ({ ...prev, [m.key]: !prev[m.key] }))}
                             title={[
                               m.apiEnforced ? "Перевіряється на рівні API" : "Поки що лише приховується в меню",
-                              deps.length ? `Залежить від: ${deps.map(label).join(", ")}` : "",
+                              deps.length ? `Залежить від: ${deps.join(", ")}` : "",
                               m.enhances?.length ? `Працює краще з: ${m.enhances.map(label).join(", ")}` : "",
                             ].filter(Boolean).join("\n")}
                             className={`flex items-center gap-2 p-2 rounded-lg border text-left transition-colors ${on && !parentOff ? "border-indigo-200 bg-indigo-50 text-indigo-700" : "border-gray-200 bg-gray-50 text-gray-400"}`}

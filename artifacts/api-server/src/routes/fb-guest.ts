@@ -19,9 +19,11 @@ import { getOrgEntitlements } from "../lib/entitlements.js";
  * Check the venue's own modules here: a tenant without F&B must not accept
  * guest orders or show a QR menu.
  */
+// QR ordering is its own module (fb_qr). It depends on F&B and on a till:
+// Maison POS or Poster (see MODULE_CATALOG), so this one check covers both.
 async function venueHasFb(orgId: number): Promise<boolean> {
   const { modules } = await getOrgEntitlements(orgId);
-  return modules.includes("fb");
+  return modules.includes("fb_qr");
 }
 const FB_DISABLED = { error: "module_disabled", message: "Онлайн-замовлення в цьому закладі недоступне" };
 import { sharedQrPaymentReadiness } from "../lib/fb-service-points.js";
