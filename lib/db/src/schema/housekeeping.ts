@@ -11,6 +11,9 @@ export const taskTypeEnum = pgEnum("task_type", ["cleaning", "deep_cleaning", "l
 export const housekeepingTasksTable = pgTable("housekeeping_tasks", {
   id: serial("id").primaryKey(),
   unitId: integer("unit_id").notNull().references(() => unitsTable.id),
+  // Filled from the unit by a DB trigger when omitted (see api-server pilot-schema).
+  organizationId: integer("organization_id"),
+  bookingId: integer("booking_id"),
   assignedToId: integer("assigned_to_id").references(() => usersTable.id),
   title: text("title").notNull(),
   description: text("description"),

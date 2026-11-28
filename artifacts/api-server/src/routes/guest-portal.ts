@@ -8,7 +8,7 @@ import {
   addonsTable, notificationsTable, usersTable, legalEntitiesTable,
 } from "@workspace/db";
 import { eq, and, desc, asc, ne, sql, inArray, or, isNull } from "drizzle-orm";
-import { broadcastToAll } from "../lib/ws-broadcaster.js";
+import { broadcastToOrganization } from "../lib/ws-broadcaster.js";
 import { randomBytes } from "crypto";
 import { requireAuth } from "../lib/auth.js";
 import { sendPushToOrg } from "./push.js";
@@ -1373,9 +1373,8 @@ router.post("/:code/message", async (req, res) => {
       .where(eq(bookingsTable.id, booking.id)).limit(1)
       .then(([ctx]) => {
         if (!ctx) return;
-        // Instant WebSocket push — reaches all connected staff immediately.
-        // The frontend filters by orgId so cross-org staff don't see each other's guests.
-        broadcastToAll({
+        // Instant WebSocket push — only to staff of this hotel's organization.
+        broadcastToOrganization(ctx.orgId, {
           type: "guest_portal_message",
           orgId:     ctx.orgId,
           messageId: msg?.id ?? null,
