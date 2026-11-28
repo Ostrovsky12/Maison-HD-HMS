@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import { AppLayout } from "@/components/layout/app-layout";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -20,8 +21,7 @@ const apiFetch = (path: string, opts: RequestInit = {}) =>
 
 function QrPreview({ roomCode }: { roomCode: string }) {
   const tvUrl = `${window.location.origin}${BASE}/tv/${roomCode}`;
-  const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=120x120&bgcolor=f8fafc&color=1e3a8a&qzone=1&data=${encodeURIComponent(tvUrl)}`;
-  return <img src={qrSrc} width={80} height={80} alt="QR" className="rounded-lg border" />;
+  return <QRCodeSVG value={tvUrl} size={80} bgColor="#f8fafc" fgColor="#1e3a8a" className="rounded-lg border" />;
 }
 
 const slideOptions = [
@@ -403,7 +403,7 @@ export default function HotelTvPage() {
               const online = isOnline(s.lastPingAt);
               const tvUrl = `${BASE}/tv/${s.roomCode}`;
               const guestAppUrl = `${BASE}/guest-app`;
-              const guestQrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=100x100&bgcolor=f8fafc&color=1e3a8a&qzone=1&data=${encodeURIComponent(window.location.origin + guestAppUrl)}`;
+              const guestQrValue = window.location.origin + guestAppUrl;
               return (
                 <Card key={s.id} className={`border-0 shadow-sm ${!s.isActive ? "opacity-60" : ""}`}>
                   <CardContent className="p-4">
@@ -437,7 +437,7 @@ export default function HotelTvPage() {
                       {/* QR для Guest App */}
                       <div className="flex-shrink-0 hidden md:block">
                         <p className="text-xs text-gray-400 text-center mb-1">Guest App QR</p>
-                        <img src={guestQrSrc} width={64} height={64} alt="QR" className="rounded-lg border border-gray-200" />
+                        <QRCodeSVG value={guestQrValue} size={64} bgColor="#f8fafc" fgColor="#1e3a8a" className="rounded-lg border border-gray-200" />
                       </div>
 
                       {/* Actions */}

@@ -19,6 +19,7 @@ import {
   ChevronRight, ChevronDown, FolderPlus, Sliders,
   Printer,
 } from "lucide-react";
+import { esc } from "@/lib/print-html";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -474,9 +475,9 @@ function printCalcCard(itemName: string, categoryName: string, price: number, li
     const netto = (l.brutto || 0) * (1 - (l.waste_pct || 0) / 100);
     const cost = netto * (l.cost_per_unit || 0);
     return `<tr>
-      <td>${l.name || "—"}</td>
+      <td>${esc(l.name || "—")}</td>
       <td class="num">${(l.brutto || 0).toFixed(1)}</td>
-      <td class="num">${l.unit}</td>
+      <td class="num">${esc(l.unit)}</td>
       <td class="num">${(l.waste_pct || 0).toFixed(1)}</td>
       <td class="num">${netto.toFixed(1)}</td>
       <td class="num">${l.cost_per_unit > 0 ? l.cost_per_unit.toFixed(4) : "—"}</td>
@@ -485,7 +486,7 @@ function printCalcCard(itemName: string, categoryName: string, price: number, li
   }).join("");
 
   const html = `<!DOCTYPE html><html lang="uk"><head><meta charset="UTF-8">
-  <title>Калькуляційна карта — ${itemName}</title>
+  <title>Калькуляційна карта — ${esc(itemName)}</title>
   <style>
     body{font-family:Arial,sans-serif;font-size:12px;margin:20mm;color:#000}
     h1{font-size:16px;text-align:center;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px}
@@ -508,8 +509,8 @@ function printCalcCard(itemName: string, categoryName: string, price: number, li
   <h1>Калькуляційна карта</h1>
   <div class="subtitle">Технологічна собівартість страви</div>
   <div class="meta">
-    <span><b>Страва:</b> ${itemName}</span>
-    <span><b>Категорія:</b> ${categoryName || "—"}</span>
+    <span><b>Страва:</b> ${esc(itemName)}</span>
+    <span><b>Категорія:</b> ${esc(categoryName || "—")}</span>
     <span><b>Дата:</b> ${date}</span>
   </div>
   <table>

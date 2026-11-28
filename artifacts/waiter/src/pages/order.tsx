@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiFetch, API } from "@/lib/api";
+import { apiFetch, API, cancelOrderItem } from "@/lib/api";
 import PosterOrderStatus from "@/components/poster-order-status";
 import { useAuth } from "@/hooks/use-auth";
 import { QRCodeSVG } from "qrcode.react";
@@ -11,6 +11,8 @@ import {
   Receipt, ExternalLink, Trash2, Printer, ShieldCheck, AlertTriangle,
   Scissors, Layers,
 } from "lucide-react";
+import { esc, safeUrl, wifiAlreadyPrinted } from "@/lib/print-html";
+import { qrSvg } from "@/lib/qr-svg";
 
 const ITEM_STATUS: Record<string, { label: string; color: string }> = {
   pending:  { label: "Не відправлено", color: "text-orange-600 bg-orange-50 border border-orange-200" },
@@ -74,8 +76,9 @@ export default function Order() {
 
   const removeItem = useMutation({
     mutationFn: (itemId: number) =>
-      apiFetch(`/fb/order-items/${itemId}`, { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) }),
+      cancelOrderItem(itemId),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["waiter-order", orderId] }); },
+    onError: (e: any) => window.alert(e?.message || "Не вдалося скасувати страву"),
   });
   const confirmGuest = useMutation({
     mutationFn: () => apiFetch(`/fb/orders/${orderId}/confirm-guest-items`, {
@@ -123,7 +126,7 @@ export default function Order() {
     }, 0);
 
     const logoHtml = cfg.logo_url
-      ? `<div style="text-align:center;margin-bottom:5px"><img src="${cfg.logo_url}" style="max-height:60px;max-width:200px" onerror="this.remove()"/></div>`
+      ? `<div style="text-align:center;margin-bottom:5px"><img src="${safeUrl(cfg.logo_url)}" style="max-height:60px;max-width:200px" onerror="this.remove()"/></div>`
       : "";
 
     const itemsHtml = receiptItems.map((it: any) => {
@@ -132,7 +135,7 @@ export default function Order() {
       const unit = qty > 0 ? tp / qty : 0;
       const qtyLabel = qty % 1 !== 0 ? qty.toFixed(3).replace(/0+$/, "").replace(/\.$/, "") : String(qty);
       return `<tr>
-        <td style="word-break:break-word;padding-right:6px;vertical-align:top">${it.name}</td>
+        <td style="word-break:break-word;padding-right:6px;vertical-align:top">${esc(it.name)}</td>
         <td style="text-align:right;white-space:nowrap;vertical-align:top">${qtyLabel}</td>
         <td style="text-align:right;white-space:nowrap;vertical-align:top">${fmtNum(unit)}</td>
         <td style="text-align:right;white-space:nowrap;vertical-align:top">${fmtNum(tp)}</td>
@@ -165,15 +168,15 @@ export default function Order() {
   @media print{body{padding:3px 5px}@page{margin:4mm}}
 </style></head><body>
 ${logoHtml}
-<div class="c" style="font-size:15px;font-weight:bold;letter-spacing:1px">${estName}</div>
+<div class="c" style="font-size:15px;font-weight:bold;letter-spacing:1px">${esc(estName)}</div>
 <hr/>
-${cfg.print_number !== false && order.receiptNumber ? `<div class="m"><span class="ml">Чек №</span><span class="mv">${order.receiptNumber}</span></div>` : ""}
-${cfg.show_waiter !== false ? `<div class="m"><span class="ml">Офіціант</span><span class="mv">${waiterName}</span></div>` : ""}
-<div class="m"><span class="ml">Відкрито</span><span class="mv">${openedAt}</span></div>
+${cfg.print_number !== false && order.receiptNumber ? `<div class="m"><span class="ml">Чек №</span><span class="mv">${esc(order.receiptNumber)}</span></div>` : ""}
+${cfg.show_waiter !== false ? `<div class="m"><span class="ml">Офіціант</span><span class="mv">${esc(waiterName)}</span></div>` : ""}
+<div class="m"><span class="ml">Відкрито</span><span class="mv">${esc(openedAt)}</span></div>
 <div class="m"><span class="ml">Надруковано</span><span class="mv">${printedAt}</span></div>
-<div class="m"><span class="ml">Стіл №</span><span class="mv">${tableLabel}</span></div>
-<div class="m"><span class="ml">К-сть гостей</span><span class="mv">${order.guestCount || 1}</span></div>
-${order.guestName ? `<div class="m"><span class="ml">Гість</span><span class="mv">${order.guestName}</span></div>` : ""}
+<div class="m"><span class="ml">Стіл №</span><span class="mv">${esc(tableLabel)}</span></div>
+<div class="m"><span class="ml">К-сть гостей</span><span class="mv">${esc(order.guestCount || 1)}</span></div>
+${order.guestName ? `<div class="m"><span class="ml">Гість</span><span class="mv">${esc(order.guestName)}</span></div>` : ""}
 <hr/>
 <table>
   <thead><tr>
@@ -195,10 +198,10 @@ ${order.guestName ? `<div class="m"><span class="ml">Гість</span><span clas
   <span class="td"></span>
   <span class="tv sm">${fmtNum(vatTotal)}&nbsp;грн</span>
 </div>
-${cfg.guest_message ? `<hr/><div class="c sm" style="font-style:italic;margin:3px 0">${cfg.guest_message}</div>` : ""}
-${cfg.show_qr && cfg.qr_url ? `<hr/><div class="c"><img src="https://api.qrserver.com/v1/create-qr-code/?size=90x90&data=${encodeURIComponent(cfg.qr_url)}" style="width:90px;height:90px"/><div class="sm" style="margin-top:2px">Відскануйте QR</div></div>` : ""}
-${cfg.print_wifi && cfg.wifi_name ? `<hr/><div class="c sm">Wi-Fi: <b>${cfg.wifi_name}</b>${cfg.wifi_password ? `<br/>Пароль: ${cfg.wifi_password}` : ""}</div>` : ""}
-${cfg.footer_text ? `<hr/><div class="c sm">${cfg.footer_text}</div>` : ""}
+${cfg.guest_message ? `<hr/><div class="c sm" style="font-style:italic;margin:3px 0">${esc(cfg.guest_message)}</div>` : ""}
+${cfg.show_qr && cfg.qr_url ? `<hr/><div class="c"><div style="width:90px;margin:0 auto">${qrSvg(String(cfg.qr_url), 90)}</div><div class="sm" style="margin-top:2px">Відскануйте QR</div></div>` : ""}
+${cfg.print_wifi && cfg.wifi_name && !wifiAlreadyPrinted(cfg.wifi_name, cfg.footer_text, cfg.guest_message) ? `<hr/><div class="c sm">Wi-Fi: <b>${esc(cfg.wifi_name)}</b>${cfg.wifi_password ? `<br/>Пароль: ${esc(cfg.wifi_password)}` : ""}</div>` : ""}
+${cfg.footer_text ? `<hr/><div class="c sm">${esc(cfg.footer_text)}</div>` : ""}
 <hr/>
 <div class="c sm">Дякуємо за відвідування!</div>
 <script>window.onload=()=>{window.print()}</script>

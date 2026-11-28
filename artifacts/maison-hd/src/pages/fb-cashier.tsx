@@ -8,6 +8,8 @@ import {
   TrendingUp, Archive, DollarSign, Power, RotateCcw, Send,
   Receipt as ReceiptIcon,
 } from "lucide-react";
+import { esc, safeUrl, wifiAlreadyPrinted } from "@/lib/print-html";
+import { qrSvg } from "@/lib/qr-svg";
 
 // ─── API ──────────────────────────────────────────────────────────────────────
 const API = "/api/fb";
@@ -251,7 +253,7 @@ async function printBillBrowser(order: ActiveOrder) {
   }, 0);
 
   const logoHtml = cfg.logo_url
-    ? `<div style="text-align:center;margin-bottom:5px"><img src="${cfg.logo_url}" style="max-height:60px;max-width:200px" onerror="this.remove()"/></div>`
+    ? `<div style="text-align:center;margin-bottom:5px"><img src="${safeUrl(cfg.logo_url)}" style="max-height:60px;max-width:200px" onerror="this.remove()"/></div>`
     : "";
 
   const itemsHtml = items.map((it: any) => {
@@ -260,7 +262,7 @@ async function printBillBrowser(order: ActiveOrder) {
     const unit = qty > 0 ? tp / qty : 0;
     const qtyLabel = qty % 1 !== 0 ? qty.toFixed(3).replace(/0+$/, "").replace(/\.$/, "") : String(qty);
     return `<tr>
-      <td style="word-break:break-word;padding-right:6px;vertical-align:top">${it.name}</td>
+      <td style="word-break:break-word;padding-right:6px;vertical-align:top">${esc(it.name)}</td>
       <td style="text-align:right;white-space:nowrap;vertical-align:top">${qtyLabel}</td>
       <td style="text-align:right;white-space:nowrap;vertical-align:top">${fmtNum(unit)}</td>
       <td style="text-align:right;white-space:nowrap;vertical-align:top">${fmtNum(tp)}</td>
@@ -291,14 +293,14 @@ async function printBillBrowser(order: ActiveOrder) {
   @media print{body{padding:3px 5px}@page{margin:4mm}}
 </style></head><body>
 ${logoHtml}
-<div class="c" style="font-size:15px;font-weight:bold;letter-spacing:1px">${estName}</div>
+<div class="c" style="font-size:15px;font-weight:bold;letter-spacing:1px">${esc(estName)}</div>
 <hr/>
-${cfg.print_number !== false && (order as any).receiptNumber ? `<div class="m"><span class="ml">Чек №</span><span>${(order as any).receiptNumber}</span></div>` : ""}
-<div class="m"><span class="ml">Відкрито</span><span>${openedAt}</span></div>
+${cfg.print_number !== false && (order as any).receiptNumber ? `<div class="m"><span class="ml">Чек №</span><span>${esc((order as any).receiptNumber)}</span></div>` : ""}
+<div class="m"><span class="ml">Відкрито</span><span>${esc(openedAt)}</span></div>
 <div class="m"><span class="ml">Надруковано</span><span>${printedAt}</span></div>
-<div class="m"><span class="ml">Стіл №</span><span>${tableLabel}</span></div>
-<div class="m"><span class="ml">К-сть гостей</span><span>${(order as any).guestCount || 1}</span></div>
-${order.guest_name ? `<div class="m"><span class="ml">Гість</span><span>${order.guest_name}</span></div>` : ""}
+<div class="m"><span class="ml">Стіл №</span><span>${esc(tableLabel)}</span></div>
+<div class="m"><span class="ml">К-сть гостей</span><span>${esc((order as any).guestCount || 1)}</span></div>
+${order.guest_name ? `<div class="m"><span class="ml">Гість</span><span>${esc(order.guest_name)}</span></div>` : ""}
 <hr/>
 <table>
   <thead><tr>
@@ -317,8 +319,8 @@ ${order.guest_name ? `<div class="m"><span class="ml">Гість</span><span>${o
   <span class="td"></span>
   <span class="tv sm">${fmtNum(vatTotal)}&nbsp;грн</span>
 </div>
-${cfg.guest_message ? `<hr/><div class="c sm" style="font-style:italic;margin:3px 0">${cfg.guest_message}</div>` : ""}
-${cfg.footer_text ? `<hr/><div class="c sm">${cfg.footer_text}</div>` : ""}
+${cfg.guest_message ? `<hr/><div class="c sm" style="font-style:italic;margin:3px 0">${esc(cfg.guest_message)}</div>` : ""}
+${cfg.footer_text ? `<hr/><div class="c sm">${esc(cfg.footer_text)}</div>` : ""}
 <hr/>
 <div class="c sm">Дякуємо за відвідування!</div>
 <script>window.onload=()=>{window.print()}</script>
@@ -387,7 +389,7 @@ async function printFinalReceiptBrowser(order: any) {
   const baseTotal = total - vatTotal;
 
   const logoHtml = cfg.logo_url
-    ? `<div style="text-align:center;margin-bottom:5px"><img src="${cfg.logo_url}" style="max-height:60px;max-width:200px" onerror="this.remove()"/></div>`
+    ? `<div style="text-align:center;margin-bottom:5px"><img src="${safeUrl(cfg.logo_url)}" style="max-height:60px;max-width:200px" onerror="this.remove()"/></div>`
     : "";
 
   const itemsHtml = items.map((it: any) => {
@@ -396,7 +398,7 @@ async function printFinalReceiptBrowser(order: any) {
     const unit = qty > 0 ? tp / qty : 0;
     if (qty === 1) {
       return `<div style="display:flex;justify-content:space-between;margin:3px 0;font-size:10px">
-        <span style="flex:1;margin-right:4px">${it.name}</span>
+        <span style="flex:1;margin-right:4px">${esc(it.name)}</span>
         <span style="white-space:nowrap">${fmtNum(tp)}&nbsp;₴</span>
       </div>`;
     }
@@ -404,7 +406,7 @@ async function printFinalReceiptBrowser(order: any) {
     return `<div style="margin:3px 0;font-size:10px">
       <div style="color:#555;font-size:9px">${qtyLabel}&nbsp;x&nbsp;${fmtNum(unit)}</div>
       <div style="display:flex;justify-content:space-between">
-        <span style="flex:1;margin-right:4px">${it.name}</span>
+        <span style="flex:1;margin-right:4px">${esc(it.name)}</span>
         <span style="white-space:nowrap">${fmtNum(tp)}&nbsp;₴</span>
       </div>
     </div>`;
@@ -427,25 +429,25 @@ async function printFinalReceiptBrowser(order: any) {
   @media print{body{padding:3px 5px}@page{margin:4mm}}
 </style></head><body>
 ${logoHtml}
-<div class="c bold" style="font-size:15px;letter-spacing:1px">${estName}</div>
+<div class="c bold" style="font-size:15px;letter-spacing:1px">${esc(estName)}</div>
 ${legalName || legalAddr || taxId ? `<div style="height:5px"></div>
-${legalName ? `<div class="c" style="font-size:10px">${legalName}</div>` : ""}
-${legalAddr ? `<div class="c" style="font-size:9px;color:#444;margin-top:2px">${legalAddr}</div>` : ""}
-${taxId ? `<div class="c" style="font-size:9px;color:#444">ІД ${taxId}</div>` : ""}` : ""}
+${legalName ? `<div class="c" style="font-size:10px">${esc(legalName)}</div>` : ""}
+${legalAddr ? `<div class="c" style="font-size:9px;color:#444;margin-top:2px">${esc(legalAddr)}</div>` : ""}
+${taxId ? `<div class="c" style="font-size:9px;color:#444">ІД ${esc(taxId)}</div>` : ""}` : ""}
 <hr/>
-${receiptNum && cfg.print_number !== false ? `<div class="m"><span class="ml">Чек №</span><span>${receiptNum}</span></div>` : ""}
-<div class="m"><span class="ml">Відкрито</span><span>${openedAt}</span></div>
-<div class="m"><span class="ml">Надруковано</span><span>${closedAt}</span></div>
-<div class="m"><span class="ml">Стіл №</span><span>${tableLabel}</span></div>
-<div class="m"><span class="ml">К-сть гостей</span><span>${guestCount}</span></div>
-${order.guest_name || order.guestName ? `<div class="m"><span class="ml">Гість</span><span>${order.guest_name || order.guestName}</span></div>` : ""}
+${receiptNum && cfg.print_number !== false ? `<div class="m"><span class="ml">Чек №</span><span>${esc(receiptNum)}</span></div>` : ""}
+<div class="m"><span class="ml">Відкрито</span><span>${esc(openedAt)}</span></div>
+<div class="m"><span class="ml">Надруковано</span><span>${esc(closedAt)}</span></div>
+<div class="m"><span class="ml">Стіл №</span><span>${esc(tableLabel)}</span></div>
+<div class="m"><span class="ml">К-сть гостей</span><span>${esc(guestCount)}</span></div>
+${order.guest_name || order.guestName ? `<div class="m"><span class="ml">Гість</span><span>${esc(order.guest_name || order.guestName)}</span></div>` : ""}
 <hr/>
 ${itemsHtml}
 <hr/>
 <div style="font-size:10px;margin:2px 0">Оплата</div>
 <hr/>
-<div class="row"><span class="bold">${pmLabel}</span><span class="bold">${fmtNum(total)}&nbsp;грн</span></div>
-${pmSub ? `<div style="font-size:9px;color:#555;margin:1px 0 0 8px">${pmSub}</div>` : ""}
+<div class="row"><span class="bold">${esc(pmLabel)}</span><span class="bold">${fmtNum(total)}&nbsp;грн</span></div>
+${pmSub ? `<div style="font-size:9px;color:#555;margin:1px 0 0 8px">${esc(pmSub)}</div>` : ""}
 ${discountAmount > 0 ? `<div class="row sm"><span>Знижка</span><span>-${fmtNum(discountAmount)}&nbsp;грн</span></div>` : ""}
 ${tipAmount > 0 ? `<div class="row sm"><span>Сервісний збір</span><span>+${fmtNum(tipAmount)}&nbsp;грн</span></div>` : ""}
 <hr/>
@@ -455,17 +457,17 @@ ${vatTotal > 0 ? `<div class="row sm"><span>Без ПДВ ₴</span><span>${fmtN
 <div class="row bold"><span>До сплати</span><span>${fmtNum(total)}&nbsp;грн</span></div>
 ${isFiscal ? `<hr/>
 <div class="c sm" style="line-height:1.7">
-  ${receiptNum ? `<div>Чек № ${receiptNum}</div>` : ""}
-  <div>${closedAt}</div>
+  ${receiptNum ? `<div>Чек № ${esc(receiptNum)}</div>` : ""}
+  <div>${esc(closedAt)}</div>
   <div>ОНЛАЙН</div>
   <div class="bold">ФІСКАЛЬНИЙ ЧЕК</div>
-  <div>${estName}</div>
+  <div>${esc(estName)}</div>
 </div>
 <hr/>
-<div class="c"><img src="${fiscalQrUrl}" style="width:120px;height:120px;margin:4px auto;display:block" onerror="this.style.display='none'"/></div>` : ""}
-${cfg.guest_message ? `<hr/><div class="c sm" style="font-style:italic;margin:3px 0">${cfg.guest_message}</div>` : ""}
-${cfg.print_wifi && cfg.wifi_name ? `<hr/><div class="c sm">Wi-Fi: <b>${cfg.wifi_name}</b>${cfg.wifi_password ? `<br/>Пароль: ${cfg.wifi_password}` : ""}</div>` : ""}
-${cfg.footer_text ? `<hr/><div class="c sm">${cfg.footer_text}</div>` : ""}
+<div class="c" style="margin:4px auto;width:120px">${qrSvg(fiscalQrUrl, 120)}</div>` : ""}
+${cfg.guest_message ? `<hr/><div class="c sm" style="font-style:italic;margin:3px 0">${esc(cfg.guest_message)}</div>` : ""}
+${cfg.print_wifi && cfg.wifi_name && !wifiAlreadyPrinted(cfg.wifi_name, cfg.footer_text, cfg.guest_message) ? `<hr/><div class="c sm">Wi-Fi: <b>${esc(cfg.wifi_name)}</b>${cfg.wifi_password ? `<br/>Пароль: ${esc(cfg.wifi_password)}` : ""}</div>` : ""}
+${cfg.footer_text ? `<hr/><div class="c sm">${esc(cfg.footer_text)}</div>` : ""}
 <hr/>
 <div class="c sm">Дякуємо за відвідування!</div>
 <script>window.onload=()=>{window.print()}</script>

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Loader2, Printer, Search, Star } from "lucide-react";
+import { esc } from "@/lib/print-html";
 
 const API = "/api/fb";
 const API_APPS = "/api/fb/apps";
@@ -74,11 +75,11 @@ export default function FbPrintCards() {
     </style></head><body>
       ${toPrint.map(it => `
         <div class="card">
-          <h2>${it.name}</h2>
+          <h2>${esc(it.name)}</h2>
           <table>
-            <tr><td class="label">Категорія</td><td>${it.category_name || "—"}</td></tr>
-            <tr><td class="label">Цех</td><td>${it.workshop_name || "—"}</td></tr>
-            <tr><td class="label">Штрихкод</td><td>${it.barcode || "—"}</td></tr>
+            <tr><td class="label">Категорія</td><td>${esc(it.category_name || "—")}</td></tr>
+            <tr><td class="label">Цех</td><td>${esc(it.workshop_name || "—")}</td></tr>
+            <tr><td class="label">Штрихкод</td><td>${esc(it.barcode || "—")}</td></tr>
             <tr><td class="label">Вихід, кг</td><td>${it.weight_g ? (it.weight_g / 1000).toFixed(3) : "—"}</td></tr>
           </table>
         </div>`).join("")}

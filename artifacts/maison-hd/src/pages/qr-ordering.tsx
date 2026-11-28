@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { QRCodeCanvas } from "qrcode.react";
+import { esc } from "@/lib/print-html";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "");
 const API_FB = BASE.replace("/maison-hd", "") + "/api/fb";
@@ -255,17 +256,17 @@ export default function QrOrderingPage() {
     const qrDataUrl = sourceCanvas.toDataURL("image/png");
     const w = window.open("", "_blank");
     if (!w) return;
-    w.document.write(`<!DOCTYPE html><html><head><title>QR ${tableNum}</title><style>
+    w.document.write(`<!DOCTYPE html><html><head><title>QR ${esc(tableNum)}</title><style>
       body{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;font-family:sans-serif;padding:20px;text-align:center}
       h1{font-size:2rem;font-weight:bold;margin-bottom:4px}
       p{color:#666;font-size:0.9rem;margin-bottom:20px}
       img{border:4px solid #e5e7eb;border-radius:16px;display:block;margin:0 auto}
       small{margin-top:16px;color:#999;word-break:break-all;max-width:320px;display:block;font-size:0.7rem}
     </style></head><body>
-      <h1>${tableNum}</h1>
+      <h1>${esc(tableNum)}</h1>
       <p>Скануйте QR для замовлення</p>
       <img src="${qrDataUrl}" width="300" height="300"/>
-      <small>${url}</small>
+      <small>${esc(url)}</small>
       <script>window.onload=function(){window.print()}</script>
     </body></html>`);
     w.document.close();

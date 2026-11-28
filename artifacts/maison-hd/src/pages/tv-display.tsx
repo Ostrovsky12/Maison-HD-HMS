@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, type CSSProperties } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import { useRoute } from "wouter";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "");
@@ -45,11 +46,10 @@ function Clock() {
 
 function QRCode({ url, label, size = 140 }: { url: string; label?: string; size?: number }) {
   const fullUrl = url.startsWith("http") ? url : `${window.location.origin}${url}`;
-  const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=${size * 2}x${size * 2}&bgcolor=ffffff&color=1e3a8a&qzone=1&data=${encodeURIComponent(fullUrl)}`;
   return (
     <div className="flex flex-col items-center gap-2">
       <div className="bg-white rounded-2xl p-3 shadow-xl">
-        <img src={qrSrc} width={size} height={size} alt="QR" className="block" />
+        <QRCodeSVG value={fullUrl} size={size} fgColor="#1e3a8a" className="block" />
       </div>
       {label && <p className="text-blue-200 text-xs text-center">{label}</p>}
     </div>

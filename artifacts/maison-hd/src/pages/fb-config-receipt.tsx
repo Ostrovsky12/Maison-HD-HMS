@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { AppLayout } from "@/components/layout/app-layout";
 import { Button } from "@/components/ui/button";
@@ -217,8 +218,7 @@ function ReceiptPreview({ cfg }: { cfg: ReceiptCfg }) {
             <>
               {sep}
               <div style={{ textAlign: "center" }}>
-                <img src={`https://api.qrserver.com/v1/create-qr-code/?size=72x72&data=${encodeURIComponent(cfg.qr_url)}`}
-                  alt="QR" style={{ width: 72, height: 72, margin: "0 auto", display: "block" }} />
+                <QRCodeSVG value={cfg.qr_url} size={72} style={{ margin: "0 auto", display: "block" }} />
                 <div style={{ fontSize: 8, color: "#666", marginTop: 2 }}>Відскануйте QR</div>
               </div>
             </>
@@ -522,10 +522,7 @@ export default function FbConfigReceipt() {
                     </p>
                     {cfg.qr_url && (
                       <div className="flex items-center gap-3 bg-gray-50 rounded-lg p-2">
-                        <img
-                          src={`https://api.qrserver.com/v1/create-qr-code/?size=64x64&data=${encodeURIComponent(cfg.qr_url)}`}
-                          alt="QR preview" className="w-16 h-16 rounded"
-                        />
+                        <QRCodeSVG value={cfg.qr_url} size={64} className="w-16 h-16 rounded" />
                         <div className="text-xs text-gray-600 break-all">{cfg.qr_url}</div>
                       </div>
                     )}

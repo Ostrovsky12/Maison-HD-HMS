@@ -118,6 +118,12 @@ export const fbOrderItemsTable = pgTable("fb_order_items", {
   sentAt: timestamp("sent_at"),
   readyAt: timestamp("ready_at"),
   servedAt: timestamp("served_at"),
+  // Cancellation audit (POS): why, who cancelled and which manager approved.
+  cancelReason: text("cancel_reason"),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+  cancelledBy: integer("cancelled_by"),
+  cancelApprovedBy: integer("cancel_approved_by"),
+  cancelApprovedStaffId: integer("cancel_approved_staff_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 

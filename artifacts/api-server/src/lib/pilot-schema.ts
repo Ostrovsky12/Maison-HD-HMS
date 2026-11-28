@@ -276,6 +276,15 @@ export const PILOT_SCHEMA_GROUPS: Record<string, string[]> = {
   departments: DEPARTMENT_NOTIFY_STATEMENTS,
   maintenance_journal: MAINTENANCE_SCHEDULE_STATEMENTS,
   utility_meters: UTILITY_METER_STATEMENTS,
+  pos_fixes: [
+    `ALTER TABLE IF EXISTS fb_order_items ADD COLUMN IF NOT EXISTS cancel_reason TEXT`,
+    `ALTER TABLE IF EXISTS fb_order_items ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ`,
+    `ALTER TABLE IF EXISTS fb_order_items ADD COLUMN IF NOT EXISTS cancelled_by INTEGER`,
+    `ALTER TABLE IF EXISTS fb_order_items ADD COLUMN IF NOT EXISTS cancel_approved_by INTEGER`,
+    `ALTER TABLE IF EXISTS fb_order_items ADD COLUMN IF NOT EXISTS cancel_approved_staff_id INTEGER`,
+    // POS receipt numbers come from document_counters (kind 'fb_receipt').
+    DOCUMENT_COUNTERS_SQL,
+  ],
 };
 
 export async function ensurePilotSchema(
