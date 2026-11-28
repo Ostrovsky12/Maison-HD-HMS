@@ -5,6 +5,7 @@ import { requireAuth } from "../lib/auth.js";
 import { pool } from "@workspace/db";
 import { notifyDepartment, notifyUsers, onRepairDone, syncUnitOutOfOrder, fireAndLog } from "../lib/department-notify.js";
 import { logger } from "../lib/logger.js";
+import { closeScheduleCycle, scheduleInterval, validateIntervalDays } from "../lib/maintenance-schedule.js";
 
 const router = Router();
 
@@ -14,6 +15,17 @@ function getOrg(req: any): number {
 }
 function getUserId(req: any): number | null {
   return req.user?.userId ?? req.user?.id ?? null;
+}
+const MANAGER_ROLES = new Set(["super_admin", "owner", "manager"]);
+function isManager(req: any): boolean {
+  return MANAGER_ROLES.has(String(req.user?.role ?? ""));
+}
+function csvCell(v: unknown): string {
+  if (v === null || v === undefined) return "";
+  let t = v instanceof Date ? v.toISOString() : String(v);
+  // Neutralise spreadsheet formulas in exported text.
+  if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+  return /[";\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
 }
 
 router.use(requireAuth, (req: any, res, next) => {
@@ -76,7 +88,8 @@ router.get("/stats", requireAuth, async (req: any, res) => {
 router.get("/", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
-    const { status, priority, category, propertyId, search, page, limit: lim, assignedToMe } = req.query as any;
+    const { status, priority, category, propertyId, search, page, limit: lim, assignedToMe, archived } = req.query as any;
+    const showArchived = archived === "true";
     const offset = ((parseInt(page) || 1) - 1) * (parseInt(lim) || 50);
     const limitN = parseInt(lim) || 50;
     const statusVal = (status && status !== "all") ? status : null;
@@ -104,6 +117,7 @@ router.get("/", requireAuth, async (req: any, res) => {
         AND (${propVal}::int IS NULL OR mr.property_id = ${propVal})
         AND (${searchVal}::text IS NULL OR mr.title ILIKE ${searchVal} OR mr.description ILIKE ${searchVal})
         AND (${userId2}::int IS NULL OR mr.assigned_to_user_id = ${userId2})
+        AND ((mr.archived_at IS NOT NULL) = ${showArchived})
       ORDER BY
         CASE mr.priority WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END,
         mr.created_at DESC
@@ -119,9 +133,47 @@ router.get("/", requireAuth, async (req: any, res) => {
         AND (${propVal}::int IS NULL OR mr.property_id = ${propVal})
         AND (${searchVal}::text IS NULL OR mr.title ILIKE ${searchVal} OR mr.description ILIKE ${searchVal})
         AND (${userId2}::int IS NULL OR mr.assigned_to_user_id = ${userId2})
+        AND ((mr.archived_at IS NOT NULL) = ${showArchived})
     `);
 
     res.json({ requests: rows.rows, total: total.rows[0]?.count ?? 0 });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ─── Technical journal export (CSV, Excel-friendly) ───────────────────────────
+router.get("/journal.csv", requireAuth, async (req: any, res) => {
+  try {
+    const orgId = getOrg(req);
+    const from = req.query.from ? new Date(String(req.query.from)) : new Date(Date.now() - 90 * 86400_000);
+    const to = req.query.to ? new Date(String(req.query.to)) : new Date();
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
+      return res.status(400).json({ error: "Невірний період" });
+    }
+    const rows = await db.execute(sql`
+      SELECT ml.created_at, mr.id AS request_id, mr.title, mr.category::text AS category,
+        p.name AS property_name, un.name AS unit_name, ml.action,
+        ml.old_status::text AS old_status, ml.new_status::text AS new_status, ml.note,
+        usr.name AS user_name, mr.actual_cost, mr.archived_at
+      FROM maintenance_logs ml
+      JOIN maintenance_requests mr ON mr.id = ml.request_id AND mr.organization_id = ${orgId}
+      LEFT JOIN properties p ON p.id = mr.property_id
+      LEFT JOIN units un ON un.id = mr.unit_id
+      LEFT JOIN users usr ON usr.id = ml.user_id
+      WHERE ml.created_at >= ${from.toISOString()}::timestamptz AND ml.created_at < (${to.toISOString()}::timestamptz + INTERVAL '1 day')
+      ORDER BY ml.created_at, ml.id
+    `);
+    const header = ["Дата", "Заявка №", "Назва", "Категорія", "Обʼєкт", "Номер/зона", "Дія", "Був статус", "Новий статус", "Примітка", "Хто", "Фактична вартість", "В архіві"];
+    const lines = [header.join(";")];
+    for (const r of rows.rows as any[]) {
+      lines.push([r.created_at, r.request_id, r.title, r.category, r.property_name, r.unit_name, r.action,
+        r.old_status, r.new_status, r.note, r.user_name ?? "система", r.actual_cost, r.archived_at ? "так" : ""]
+        .map(csvCell).join(";"));
+    }
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="tech-journal-${from.toISOString().slice(0, 10)}_${to.toISOString().slice(0, 10)}.csv"`);
+    res.send("\uFEFF" + lines.join("\r\n"));
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
@@ -291,6 +343,9 @@ router.patch("/:id", requireAuth, async (req: any, res) => {
       `);
       // Author learns the repair is done; out-of-order rooms go back on sale.
       fireAndLog(onRepairDone(pool as any, orgId, id, userId), logger, "repair status notification");
+      if (status === "resolved" || status === "cancelled") {
+        await closeScheduleCycle(pool as any, orgId, id);
+      }
     }
 
     res.json({ request: r.rows[0] });
@@ -304,7 +359,35 @@ router.delete("/:id", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const id = parseInt(req.params.id);
-    await db.execute(sql`DELETE FROM maintenance_requests WHERE id = ${id} AND organization_id = ${orgId}`);
+    // The technical journal keeps history: requests are archived, never deleted.
+    if (!isManager(req)) return res.status(403).json({ error: "Архівувати заявки може лише керівник" });
+    const r = await db.execute(sql`
+      UPDATE maintenance_requests SET archived_at = COALESCE(archived_at, NOW()),
+        archived_by_user_id = COALESCE(archived_by_user_id, ${getUserId(req)}), updated_at = NOW()
+      WHERE id = ${id} AND organization_id = ${orgId}
+      RETURNING id`);
+    if (!r.rows.length) return res.status(404).json({ error: "Not found" });
+    await db.execute(sql`
+      INSERT INTO maintenance_logs (request_id, user_id, action, note)
+      VALUES (${id}, ${getUserId(req)}, 'archived', 'Заявку переміщено в архів')`);
+    res.json({ success: true, archived: true });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post("/:id/restore", requireAuth, async (req: any, res) => {
+  try {
+    const orgId = getOrg(req);
+    const id = parseInt(req.params.id);
+    if (!isManager(req)) return res.status(403).json({ error: "Лише керівник" });
+    const r = await db.execute(sql`
+      UPDATE maintenance_requests SET archived_at = NULL, archived_by_user_id = NULL, updated_at = NOW()
+      WHERE id = ${id} AND organization_id = ${orgId} RETURNING id`);
+    if (!r.rows.length) return res.status(404).json({ error: "Not found" });
+    await db.execute(sql`
+      INSERT INTO maintenance_logs (request_id, user_id, action, note)
+      VALUES (${id}, ${getUserId(req)}, 'restored', 'Заявку повернуто з архіву')`);
     res.json({ success: true });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
@@ -346,8 +429,10 @@ router.get("/schedules/list", requireAuth, async (req: any, res) => {
         u.name as unit_name,
         a.name as assigned_to_name,
         CASE WHEN ms.next_due_at < NOW() THEN TRUE ELSE FALSE END as is_overdue,
-        CASE WHEN ms.next_due_at <= NOW() + INTERVAL '7 days' THEN TRUE ELSE FALSE END as due_soon
+        CASE WHEN ms.next_due_at <= NOW() + INTERVAL '7 days' THEN TRUE ELSE FALSE END as due_soon,
+        orq.status::text as open_request_status
       FROM maintenance_schedules ms
+      LEFT JOIN maintenance_requests orq ON orq.id = ms.open_request_id AND orq.organization_id = ms.organization_id
       LEFT JOIN properties p ON p.id = ms.property_id
       LEFT JOIN units u ON u.id = ms.unit_id
       LEFT JOIN users a ON a.id = ms.assigned_to_user_id
@@ -369,24 +454,29 @@ router.post("/schedules", requireAuth, async (req: any, res) => {
     const {
       propertyId, unitId, title, description, category, frequency,
       estimatedDurationMin, estimatedCost, assignedToUserId,
-      vendorName, checklist, nextDueAt, advanceNoticeDays
+      vendorName, checklist, nextDueAt, advanceNoticeDays, intervalDays
     } = req.body;
+    if (!title || !String(title).trim()) return res.status(400).json({ error: "Вкажіть назву" });
+    const days = validateIntervalDays(intervalDays);
+    if (days === "invalid") return res.status(400).json({ error: "Інтервал: ціле число днів від 1 до 3650" });
+    if (frequency === "custom" && days === null) return res.status(400).json({ error: "Для «Кожні N днів» вкажіть кількість днів" });
+    const freq = days !== null ? "custom" : (frequency ?? "monthly");
 
     const r = await db.execute(sql`
       INSERT INTO maintenance_schedules (
         organization_id, property_id, unit_id, title, description, category, frequency,
         estimated_duration_min, estimated_cost, assigned_to_user_id,
-        vendor_name, checklist, next_due_at, advance_notice_days
+        vendor_name, checklist, next_due_at, advance_notice_days, interval_days
       ) VALUES (
         ${orgId},
         ${propertyId ?? null}, ${unitId ?? null},
         ${title}, ${description ?? null},
         ${category ?? 'other'}::maintenance_category,
-        ${frequency ?? 'monthly'}::schedule_frequency,
+        ${freq}::schedule_frequency,
         ${estimatedDurationMin ?? null}, ${estimatedCost ?? null},
         ${assignedToUserId ?? null}, ${vendorName ?? null},
         ${JSON.stringify(checklist ?? [])}::jsonb,
-        ${nextDueAt ?? null}, ${advanceNoticeDays ?? 3}
+        ${nextDueAt || new Date().toISOString()}, ${advanceNoticeDays ?? 3}, ${days}
       )
       RETURNING *
     `);
@@ -404,15 +494,25 @@ router.patch("/schedules/:id", requireAuth, async (req: any, res) => {
     const {
       title, description, category, frequency, estimatedDurationMin,
       estimatedCost, assignedToUserId, vendorName, checklist,
-      nextDueAt, lastPerformedAt, isActive, advanceNoticeDays
+      nextDueAt, lastPerformedAt, isActive, advanceNoticeDays, intervalDays
     } = req.body;
+    const days = validateIntervalDays(intervalDays);
+    if (days === "invalid") return res.status(400).json({ error: "Інтервал: ціле число днів від 1 до 3650" });
+    // Switching to a named frequency clears the custom interval.
+    const clearDays = frequency && frequency !== "custom" && intervalDays === undefined;
+    const freq = days !== null ? "custom" : (frequency ?? null);
+    if (freq === "custom" && days === null) {
+      const cur = await db.execute(sql`SELECT interval_days FROM maintenance_schedules WHERE id = ${id} AND organization_id = ${orgId}`);
+      if (!(cur.rows[0] as any)?.interval_days) return res.status(400).json({ error: "Для «Кожні N днів» вкажіть кількість днів" });
+    }
 
     const r = await db.execute(sql`
       UPDATE maintenance_schedules SET
         title = COALESCE(${title ?? null}, title),
         description = COALESCE(${description ?? null}, description),
         category = COALESCE(${category ? sql`${category}::maintenance_category` : null}, category),
-        frequency = COALESCE(${frequency ? sql`${frequency}::schedule_frequency` : null}, frequency),
+        frequency = COALESCE(${freq ? sql`${freq}::schedule_frequency` : null}, frequency),
+        interval_days = CASE WHEN ${clearDays} THEN NULL ELSE COALESCE(${days}::int, interval_days) END,
         estimated_duration_min = COALESCE(${estimatedDurationMin ?? null}, estimated_duration_min),
         estimated_cost = COALESCE(${estimatedCost ?? null}, estimated_cost),
         assigned_to_user_id = COALESCE(${assignedToUserId ?? null}, assigned_to_user_id),
@@ -426,6 +526,7 @@ router.patch("/schedules/:id", requireAuth, async (req: any, res) => {
       WHERE id = ${id} AND organization_id = ${orgId}
       RETURNING *
     `);
+    if (!r.rows[0]) return res.status(404).json({ error: "Not found" });
     res.json({ schedule: r.rows[0] });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
@@ -444,38 +545,64 @@ router.post("/schedules/:id/perform", requireAuth, async (req: any, res) => {
     if (!sched.rows[0]) return res.status(404).json({ error: "Not found" });
     const s = sched.rows[0] as any;
 
-    const freqMap: Record<string, string> = {
-      daily: '1 day', weekly: '7 days', biweekly: '14 days',
-      monthly: '1 month', quarterly: '3 months', semiannual: '6 months', annual: '1 year'
-    };
-    const interval = freqMap[s.frequency] ?? '1 month';
+    const interval = scheduleInterval(s);
     const newNextDue = nextDueAt || null;
 
-    await db.execute(sql`
+    // If the scheduler already opened a request for this cycle, close that one
+    // instead of creating a duplicate entry in the journal.
+    let requestId: number | null = null;
+    if (s.open_request_id) {
+      const open = await db.execute(sql`
+        SELECT id, status::text AS status FROM maintenance_requests
+        WHERE id = ${s.open_request_id} AND organization_id = ${orgId}`);
+      const o = open.rows[0] as any;
+      if (o && !["resolved", "cancelled"].includes(o.status)) {
+        await db.execute(sql`
+          UPDATE maintenance_requests SET status = 'resolved'::maintenance_status, resolved_at = NOW(),
+            actual_cost = COALESCE(${actualCost ?? null}, actual_cost),
+            resolution_notes = COALESCE(${notes ?? null}, resolution_notes), updated_at = NOW()
+          WHERE id = ${o.id}`);
+        await db.execute(sql`
+          INSERT INTO maintenance_logs (request_id, user_id, action, old_status, new_status, note)
+          VALUES (${o.id}, ${userId}, 'status_changed', ${o.status}::maintenance_status, 'resolved'::maintenance_status,
+            ${notes ? 'Планове ТО виконано: ' + notes : 'Планове ТО виконано'})`);
+        requestId = o.id;
+      }
+    }
+    if (requestId === null) {
+      const req2 = await db.execute(sql`
+        INSERT INTO maintenance_requests (
+          organization_id, property_id, unit_id, title, description,
+          category, priority, status, reported_by_user_id, assigned_to_user_id, recurring_schedule_id,
+          actual_cost, notes, resolved_at
+        ) VALUES (
+          ${orgId}, ${s.property_id ?? null}, ${s.unit_id ?? null},
+          ${'[ТО] ' + s.title}, ${s.description ?? null},
+          ${s.category}::maintenance_category, 'low'::maintenance_priority, 'resolved'::maintenance_status,
+          ${userId}, ${userId}, ${id},
+          ${actualCost ?? s.estimated_cost ?? null},
+          ${notes ?? null}, NOW()
+        )
+        RETURNING id
+      `);
+      requestId = (req2.rows[0] as any).id;
+      await db.execute(sql`
+        INSERT INTO maintenance_logs (request_id, user_id, action, new_status, note)
+        VALUES (${requestId}, ${userId}, 'performed', 'resolved'::maintenance_status,
+          ${notes ? 'Планове ТО виконано: ' + notes : 'Планове ТО виконано'})`);
+    }
+
+    const upd = await db.execute(sql`
       UPDATE maintenance_schedules SET
         last_performed_at = NOW(),
-        next_due_at = COALESCE(${newNextDue}, NOW() + ${interval}::interval),
+        next_due_at = COALESCE(${newNextDue}::timestamptz, NOW() + ${interval}::interval),
+        open_request_id = NULL,
         updated_at = NOW()
-      WHERE id = ${id}
+      WHERE id = ${id} AND organization_id = ${orgId}
+      RETURNING next_due_at
     `);
 
-    const req2 = await db.execute(sql`
-      INSERT INTO maintenance_requests (
-        organization_id, property_id, unit_id, title, description,
-        category, priority, status, reported_by_user_id, recurring_schedule_id,
-        actual_cost, notes, resolved_at
-      ) VALUES (
-        ${orgId}, ${s.property_id ?? null}, ${s.unit_id ?? null},
-        ${'[ТО] ' + s.title}, ${s.description ?? null},
-        ${s.category}::maintenance_category, 'low'::maintenance_priority, 'resolved'::maintenance_status,
-        ${userId}, ${id},
-        ${actualCost ?? s.estimated_cost ?? null},
-        ${notes ?? null}, NOW()
-      )
-      RETURNING id
-    `);
-
-    res.json({ success: true, requestId: (req2.rows[0] as any).id, nextDueAt: newNextDue ?? 'auto-calculated' });
+    res.json({ success: true, requestId, nextDueAt: (upd.rows[0] as any)?.next_due_at ?? null });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
@@ -486,6 +613,8 @@ router.delete("/schedules/:id", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const id = parseInt(req.params.id);
+    if (!isManager(req)) return res.status(403).json({ error: "Видаляти графіки ТО може лише керівник" });
+    // Past requests stay in the journal; only the schedule itself goes away.
     await db.execute(sql`DELETE FROM maintenance_schedules WHERE id = ${id} AND organization_id = ${orgId}`);
     res.json({ success: true });
   } catch (e: any) {

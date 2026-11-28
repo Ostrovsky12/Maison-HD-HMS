@@ -18,6 +18,7 @@ import { scheduleBackups } from "./lib/backup.js";
 import { ensureTenantIsolationSchema } from "./lib/tenant-isolation-schema.js";
 import { ensureBankFeedSchema } from "./lib/bank-feed.js";
 import { ensurePilotSchema } from "./lib/pilot-schema.js";
+import { startMaintenanceScheduler } from "./lib/maintenance-schedule.js";
 import { startPrivatBankSync } from "./lib/privatbank-autoclient.js";
 import { afterApplied as afterBankPaymentApplied } from "./routes/bank-feed.js";
 import { backfillModuleConfig } from "./lib/entitlements.js";
@@ -994,6 +995,7 @@ async function bootstrap() {
     startServioBookingNotifications();
     startServioPaymentExpiry();
     startBookingDraftCleanup(logger);
+    startMaintenanceScheduler(pool as any, logger);
   });
 
   // Graceful shutdown — closeAllConnections drops keep-alive connections instantly
