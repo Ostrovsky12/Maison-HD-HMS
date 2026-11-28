@@ -216,7 +216,7 @@ router.post("/", requireAuth, async (req, res) => {
       currency: currency || "UAH",
       description,
       dueDate: dueDate ? new Date(dueDate) : null,
-      createdById: user.id,
+      createdById: user.userId ?? user.id,
       legalEntityId: legalEntityId || null,
       counterpartyName: buyer?.name || null,
       counterpartyEdrpou: buyer?.taxCode || null,

@@ -73,7 +73,7 @@ router.post("/shifts", requireAuth, async (req: any, res) => {
       notes,
       breakMinutes: breakMinutes || 30,
       isOvertime: isOvertime || false,
-      createdBy: req.user?.id,
+      createdBy: req.user?.userId ?? req.user?.id,
     }).returning();
     res.status(201).json(shift);
   } catch (e: any) { res.status(500).json({ error: e.message }); }

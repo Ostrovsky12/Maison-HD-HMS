@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { requireAuth } from "../lib/auth.js";
+import { onCleaningDone, onRepairDone, notifyDepartment, notifyUsers, syncUnitOutOfOrder, fireAndLog } from "../lib/department-notify.js";
+import { logger } from "../lib/logger.js";
 
 const router = Router();
 
@@ -11,7 +13,7 @@ function getOrg(req: any): number {
   return Number(req.user?.organizationId ?? req.user?.organization_id);
 }
 function getUserId(req: any): number | null {
-  return req.user?.id ?? null;
+  return req.user?.userId ?? req.user?.id ?? null;
 }
 function getUserName(req: any): string {
   return req.user?.name ?? "Невідомо";
@@ -331,6 +333,9 @@ router.patch("/tasks/:id", requireAuth, async (req: any, res) => {
     params.push(getOrg(req));
     const r = await DB().query(`UPDATE housekeeping_tasks SET ${sets.join(', ')} WHERE id = $${pIdx} AND organization_id = $${pIdx + 1}`, params);
     if (!r.rowCount) return res.status(404).json({ error: "Задачу не знайдено" });
+    if (updates.status === "completed" || updates.status === "verified") {
+      fireAndLog(onCleaningDone(DB(), getOrg(req), Number(id), getUserId(req)), logger, "room ready notification");
+    }
     res.json({ success: true });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
@@ -432,7 +437,7 @@ router.post("/maintenance", requireAuth, async (req: any, res) => {
       title, description, category = "other", priority = "medium",
       property_id, unit_id, assigned_to_user_id,
       estimated_duration_min, estimated_cost,
-      due_date, tags = [], notes, reported_by_guest_name
+      due_date, tags = [], notes, reported_by_guest_name, blocks_room
     } = req.body;
     const client = DB();
 
@@ -440,9 +445,9 @@ router.post("/maintenance", requireAuth, async (req: any, res) => {
       INSERT INTO maintenance_requests
         (organization_id, title, description, category, priority, property_id, unit_id,
          reported_by_user_id, reported_by_guest_name, assigned_to_user_id,
-         estimated_duration_min, estimated_cost, due_date, tags, notes)
-      VALUES ($1,$2,$3,$4::maintenance_category,$5::maintenance_priority,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15)
-      RETURNING id
+         estimated_duration_min, estimated_cost, due_date, tags, notes, blocks_room)
+      VALUES ($1,$2,$3,$4::maintenance_category,$5::maintenance_priority,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16)
+      RETURNING id, unit_id, blocks_room
     `, [
       orgId, title, description ?? null, category, priority,
       property_id ? Number(property_id) : null, unit_id ? Number(unit_id) : null,
@@ -450,9 +455,19 @@ router.post("/maintenance", requireAuth, async (req: any, res) => {
       assigned_to_user_id ? Number(assigned_to_user_id) : null,
       estimated_duration_min ? Number(estimated_duration_min) : null,
       estimated_cost ? Number(estimated_cost) : null,
-      due_date ?? null, JSON.stringify(tags), notes ?? null
+      due_date ?? null, JSON.stringify(tags), notes ?? null,
+      blocks_room === true && !!unit_id
     ]);
     const newId = result.rows[0]?.id;
+    const notice = { type: "maintenance" as const, title: "🔧 Нова заявка ТО", message: String(title), url: "/tech" };
+    if (assigned_to_user_id) {
+      fireAndLog(notifyUsers(client, orgId, [Number(assigned_to_user_id)], notice), logger, "maintenance assignee notification");
+    } else {
+      fireAndLog(notifyDepartment(client, orgId, "maintenance", notice, { excludeUserId: userId }), logger, "maintenance department notification");
+    }
+    if (result.rows[0]?.blocks_room) {
+      fireAndLog(syncUnitOutOfOrder(client, orgId, result.rows[0].unit_id, userId), logger, "out-of-order sync");
+    }
     await client.query(`
       INSERT INTO maintenance_logs (request_id, user_id, action, new_status, note)
       VALUES ($1,$2,'created','open','Заявку створено')
@@ -506,6 +521,7 @@ router.patch("/maintenance/:id", requireAuth, async (req: any, res) => {
         INSERT INTO maintenance_logs (request_id, user_id, action, old_status, new_status, note)
         VALUES ($1,$2,'status_change',$3::maintenance_status,$4::maintenance_status,$5)
       `, [Number(id), userId, oldStatus ?? null, updates.status, updates.log_note ?? `Статус: ${updates.status}`]);
+      fireAndLog(onRepairDone(client, orgId, Number(id), userId), logger, "repair status notification");
     }
     res.json({ success: true });
   } catch (e: any) {
@@ -797,9 +813,9 @@ router.get("/staff", requireAuth, async (req: any, res) => {
       SELECT id, name, email, role
       FROM users
       WHERE organization_id = $1
-        AND role IN ('housekeeping','manager','reception','owner')
+        AND role::text IN ('housekeeping','technician','manager','reception','owner')
       ORDER BY
-        CASE role WHEN 'housekeeping' THEN 1 WHEN 'manager' THEN 2 ELSE 3 END, name
+        CASE role::text WHEN 'housekeeping' THEN 1 WHEN 'technician' THEN 2 WHEN 'manager' THEN 3 ELSE 4 END, name
     `, [orgId]);
     res.json(result.rows);
   } catch (e: any) {

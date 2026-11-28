@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Form, FormControl, FormField, FormItem, FormMessage } from "@/components/ui/form";
 import { useToast } from "@/hooks/use-toast";
+import { homeForRole } from "@/lib/field-roles";
 
 const BASE = import.meta.env.VITE_API_URL ?? "";
 
@@ -107,7 +108,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (user) {
-      setLocation("/dashboard");
+      setLocation(homeForRole(user.role));
     }
   }, [user, setLocation]);
 
@@ -129,7 +130,7 @@ export default function LoginPage() {
           title: "Успішний вхід",
           description: "Ласкаво просимо до Maison HD",
         });
-        setLocation("/dashboard");
+        setLocation(homeForRole((response as any)?.user?.role));
       },
       onError: (error) => {
         toast({

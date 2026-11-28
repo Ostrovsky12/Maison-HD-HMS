@@ -76,7 +76,10 @@ export default function MaintenancePage() {
   const [newReq, setNewReq] = useState({
     title: "", description: "", category: "other", priority: "medium",
     estimatedDurationMin: "", estimatedCost: "", vendorName: "", notes: "", dueDate: "",
+    unitId: "", assignedToUserId: "", blocksRoom: false,
   });
+  const unitsQ = useQuery({ queryKey: ["ops-units"], queryFn: () => apiFetch("/api/operations/units") });
+  const staffQ = useQuery({ queryKey: ["ops-staff"], queryFn: () => apiFetch("/api/operations/staff") });
   const [newSched, setNewSched] = useState({
     title: "", description: "", category: "other", frequency: "monthly",
     estimatedDurationMin: "", estimatedCost: "", vendorName: "", nextDueAt: "",
@@ -122,7 +125,7 @@ export default function MaintenancePage() {
       qc.invalidateQueries({ queryKey: ["maintenance-stats"] });
       toast({ title: "Заявку створено" });
       setShowNewRequest(false);
-      setNewReq({ title: "", description: "", category: "other", priority: "medium", estimatedDurationMin: "", estimatedCost: "", vendorName: "", notes: "", dueDate: "" });
+      setNewReq({ title: "", description: "", category: "other", priority: "medium", estimatedDurationMin: "", estimatedCost: "", vendorName: "", notes: "", dueDate: "", unitId: "", assignedToUserId: "", blocksRoom: false });
     },
     onError: (e: any) => {
       toast({ title: "Помилка", description: e.message, variant: "destructive" });
@@ -633,6 +636,26 @@ export default function MaintenancePage() {
                   <label className="text-xs text-gray-500 mb-1 block">Дедлайн</label>
                   <Input type="datetime-local" value={newReq.dueDate} onChange={e => setNewReq(f => ({ ...f, dueDate: e.target.value }))} />
                 </div>
+                <div>
+                  <label className="text-xs text-gray-500 mb-1 block">Номер / об'єкт</label>
+                  <select className="w-full border rounded-lg px-3 py-2 text-sm" value={newReq.unitId} onChange={e => setNewReq(f => ({ ...f, unitId: e.target.value, blocksRoom: e.target.value ? f.blocksRoom : false }))}>
+                    <option value="">— загальна заявка —</option>
+                    {(unitsQ.data ?? []).map((u: any) => <option key={u.id} value={u.id}>{u.property_name} · {u.name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs text-gray-500 mb-1 block">Виконавець</label>
+                  <select className="w-full border rounded-lg px-3 py-2 text-sm" value={newReq.assignedToUserId} onChange={e => setNewReq(f => ({ ...f, assignedToUserId: e.target.value }))}>
+                    <option value="">— черговий технік (сповістити всіх техніків) —</option>
+                    {(staffQ.data ?? []).filter((u: any) => ["technician", "manager"].includes(u.role)).map((u: any) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  </select>
+                </div>
+                {newReq.unitId && (
+                  <label className="col-span-2 flex items-center gap-2 text-sm text-gray-700">
+                    <input type="checkbox" checked={newReq.blocksRoom} onChange={e => setNewReq(f => ({ ...f, blocksRoom: e.target.checked }))} />
+                    Номер не продається до виконання (поставити «на ремонті»)
+                  </label>
+                )}
                 <div className="col-span-2">
                   <label className="text-xs text-gray-500 mb-1 block">Нотатки</label>
                   <Textarea value={newReq.notes} onChange={e => setNewReq(f => ({ ...f, notes: e.target.value }))} rows={2} placeholder="Додаткова інформація..." />
@@ -643,6 +666,9 @@ export default function MaintenancePage() {
                   ...newReq,
                   estimatedDurationMin: newReq.estimatedDurationMin ? parseInt(newReq.estimatedDurationMin) : undefined,
                   estimatedCost: newReq.estimatedCost ? parseFloat(newReq.estimatedCost) : undefined,
+                  unitId: newReq.unitId ? Number(newReq.unitId) : undefined,
+                  assignedToUserId: newReq.assignedToUserId ? Number(newReq.assignedToUserId) : undefined,
+                  blocksRoom: Boolean(newReq.unitId) && newReq.blocksRoom,
                 })} disabled={!newReq.title || createReqM.isPending}>
                   {createReqM.isPending && <span className="mr-1 inline-block w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />}
                   Створити заявку

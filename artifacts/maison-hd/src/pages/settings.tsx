@@ -2108,7 +2108,8 @@ function UsersManagementTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
                   <SelectItem value="cashier">Касир (F&B POS)</SelectItem>
                   <SelectItem value="waiter">Офіціант (F&B POS)</SelectItem>
                   <SelectItem value="reception">Рецепція</SelectItem>
-                  <SelectItem value="housekeeping">Прибирання</SelectItem>
+                  <SelectItem value="housekeeping">Покоївка (прибирання)</SelectItem>
+                  <SelectItem value="technician">Технік (техслужба)</SelectItem>
                 </SelectContent>
               </Select>
             </div>

@@ -3133,7 +3133,7 @@ router.post("/payroll/post", requireRole("admin","owner"), async (req: any, res)
     await pool.query(
       `INSERT INTO acc_entries (organization_id,entry_date,debit_account_id,credit_account_id,amount,description,is_manual,created_by)
        VALUES ($1,$2,$3,$4,$5,$6,true,$7)`,
-      [orgId, entryDate.toISOString().split("T")[0], e.dt, e.ct, e.amount, e.desc, req.user.id],
+      [orgId, entryDate.toISOString().split("T")[0], e.dt, e.ct, e.amount, e.desc, req.user.userId ?? req.user.id],
     );
   }
   await pool.query(
@@ -3276,7 +3276,7 @@ router.post("/fixed-assets/:id/depreciate", requireRole("admin","owner"), async 
     const eQ = await pool.query(
       `INSERT INTO acc_entries (organization_id,entry_date,debit_account_id,credit_account_id,amount,description,is_manual,created_by)
        VALUES ($1,$2,$3,$4,$5,$6,true,$7) RETURNING id`,
-      [orgId, entryDate, acc92, acc131, monthlyAmount, `[АМОРТИЗАЦІЯ ${y}-${String(m).padStart(2,"0")}] ${asset.name}`, req.user.id],
+      [orgId, entryDate, acc92, acc131, monthlyAmount, `[АМОРТИЗАЦІЯ ${y}-${String(m).padStart(2,"0")}] ${asset.name}`, req.user.userId ?? req.user.id],
     );
     entryId = eQ.rows[0].id;
   }

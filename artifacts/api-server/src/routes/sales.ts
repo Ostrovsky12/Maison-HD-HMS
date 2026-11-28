@@ -130,7 +130,7 @@ router.get("/leads", async (req: any, res) => {
 router.post("/leads", async (req: any, res) => {
   try {
     const orgId: number = req.user?.organizationId;
-    const userId: number = req.user?.id;
+    const userId: number = req.user?.userId ?? req.user?.id;
     const {
       source = "other", firstName, lastName, email, phone,
       subject, notes, checkIn, checkOut, guestsCount = 1,
@@ -309,7 +309,7 @@ router.get("/campaigns", async (req: any, res) => {
 router.post("/campaigns", async (req: any, res) => {
   try {
     const orgId: number = req.user?.organizationId;
-    const userId: number = req.user?.id;
+    const userId: number = req.user?.userId ?? req.user?.id;
     const { name, description, type = "email", targetSegment = "all", subject, messageTemplate, offerCode, discountPct, scheduledAt } = req.body;
 
     const creatorId = userId ? userId : null;

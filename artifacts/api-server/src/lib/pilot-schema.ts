@@ -254,9 +254,24 @@ export const OPERATIONS_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS housekeeping_tasks_org_status_idx ON housekeeping_tasks (organization_id, status)`,
 ];
 
+/** Technician role, maintenance notifications, out-of-order rooms (lib/department-notify.ts). */
+export const DEPARTMENT_NOTIFY_STATEMENTS: string[] = [
+  `DO $$ BEGIN
+     IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'role') THEN
+       ALTER TYPE role ADD VALUE IF NOT EXISTS 'technician';
+     END IF;
+     IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'notification_type') THEN
+       ALTER TYPE notification_type ADD VALUE IF NOT EXISTS 'maintenance';
+     END IF;
+   END $$`,
+  `ALTER TABLE IF EXISTS maintenance_requests ADD COLUMN IF NOT EXISTS blocks_room BOOLEAN NOT NULL DEFAULT false`,
+  `ALTER TABLE IF EXISTS maintenance_requests ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ`,
+];
+
 export const PILOT_SCHEMA_GROUPS: Record<string, string[]> = {
   invoices_acts: INVOICE_ACT_STATEMENTS,
   operations: OPERATIONS_STATEMENTS,
+  departments: DEPARTMENT_NOTIFY_STATEMENTS,
 };
 
 export async function ensurePilotSchema(
