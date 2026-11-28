@@ -37,6 +37,12 @@ export interface ModuleDef {
    * effective unless all of them are (checked transitively).
    */
   requires?: string[];
+  /**
+   * "One of" dependencies: each inner list must have at least one effective
+   * module. Used for front-of-house tools that work with any till, e.g. QR
+   * ordering needs Maison POS or an external POS (Poster).
+   */
+  requiresAny?: string[][];
   /** Soft dependencies: optional integrations (e.g. "charge to room"); informational only. */
   enhances?: string[];
   /** true = the API rejects calls when the module is off; false = UI-only for now. */
@@ -67,6 +73,15 @@ export const MODULE_CATALOG: ModuleDef[] = [
   { key: "fb_pos",         label: "F&B Каса (POS)",            group: "hospitality", apiEnforced: false, parent: "fb" },
   { key: "fb_warehouse",   label: "F&B Склад",                 group: "hospitality", apiEnforced: true,  parent: "fb" },
   { key: "fb_analytics",   label: "F&B Аналітика / костинг",   group: "hospitality", apiEnforced: false, parent: "fb" },
+  // External till. Works on its own (sync, revenue, charge to room); with F&B
+  // the order bridge also sends QR / waiter orders to it. Included in every
+  // plan: it was never gated before, and the paid parts are fb_qr / fb_waiter.
+  { key: "poster",         label: "Інтеграція Poster POS",     group: "hospitality", apiEnforced: true,  enhances: ["fb", "pms"] },
+  // Front-of-house channels. Both create fb_orders, which are then paid and
+  // fiscalised either in Maison POS (fb_pos) or in Poster, so they need F&B
+  // plus at least one of the two tills, and are sold separately from them.
+  { key: "fb_qr",          label: "QR-замовлення гостей",      group: "hospitality", apiEnforced: true,  parent: "fb", requiresAny: [["fb_pos", "poster"]] },
+  { key: "fb_waiter",      label: "Мобільний офіціант",        group: "hospitality", apiEnforced: false, parent: "fb", requiresAny: [["fb_pos", "poster"]] },
   { key: "automation",     label: "Автоматизація",             group: "advanced",    apiEnforced: true, enhances: ["pms"] },
   { key: "upsell",         label: "Upsell Engine",             group: "advanced",    apiEnforced: true, enhances: ["pms"] },
   { key: "ai_hub",         label: "AI Hub",                    group: "advanced",    apiEnforced: false },
@@ -78,10 +93,22 @@ export const MODULE_REQUIRES: Record<string, string[]> = Object.fromEntries(
   MODULE_CATALOG.map(m => [m.key, [...(m.parent ? [m.parent] : []), ...(m.requires ?? [])]]),
 );
 
+export const MODULE_REQUIRES_ANY: Record<string, string[][]> = Object.fromEntries(
+  MODULE_CATALOG.filter(m => m.requiresAny?.length).map(m => [m.key, m.requiresAny!]),
+);
+
 export const ALL_MODULE_KEYS = MODULE_CATALOG.map(m => m.key);
 
-const STARTER = ["pms", "maintenance", "night_audit"];
-const FB_SUITE = ["fb", "fb_pos", "fb_warehouse"];
+/** Dependencies of `key` that `set` does not satisfy; a "one of" group is shown as "a або b". */
+function missingDeps(key: string, set: Set<string>): string[] {
+  const hard = (MODULE_REQUIRES[key] ?? []).filter(dep => !set.has(dep));
+  const any = (MODULE_REQUIRES_ANY[key] ?? []).filter(group => !group.some(dep => set.has(dep)))
+    .map(group => group.join(" або "));
+  return [...hard, ...any];
+}
+
+const STARTER = ["pms", "maintenance", "night_audit", "poster"];
+const FB_SUITE = ["fb", "fb_pos", "fb_warehouse", "fb_qr", "fb_waiter"];
 
 /**
  * Base modules per plan. Derived from the pricing catalog
@@ -96,7 +123,7 @@ export const PLAN_MODULES: Record<PlanKey, string[]> = {
   ],
   enterprise: ALL_MODULE_KEYS,
   // Restaurant / café only, no hotel PMS.
-  pos: [...FB_SUITE, "fb_analytics"],
+  pos: [...FB_SUITE, "fb_analytics", "poster"],
 };
 
 export const PLAN_LABELS: Record<PlanKey, string> = {
@@ -126,7 +153,7 @@ function dropOrphans(keys: Iterable<string>): string[] {
   while (changed) {
     changed = false;
     for (const key of [...set]) {
-      if ((MODULE_REQUIRES[key] ?? []).some(dep => !set.has(dep))) { set.delete(key); changed = true; }
+      if (missingDeps(key, set).length) { set.delete(key); changed = true; }
     }
   }
   return ALL_MODULE_KEYS.filter(k => set.has(k)); // stable catalog order
@@ -137,7 +164,7 @@ export function unmetDependencies(requested: string[]): { module: string; missin
   const effective = new Set(dropOrphans(requested));
   return requested.filter(k => isKnownModule(k) && !effective.has(k)).map(k => ({
     module: k,
-    missing: (MODULE_REQUIRES[k] ?? []).filter(dep => !effective.has(dep)),
+    missing: missingDeps(k, effective),
   }));
 }
 

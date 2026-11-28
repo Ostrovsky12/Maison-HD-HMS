@@ -101,10 +101,10 @@ const NAV: NavSection[] = [
     items: [
       { name: "Операційний центр F&B", path: "/fb",        icon: UtensilsCrossed, roles: null,                                   moduleKey: "fb" },
       { name: "Каса / Замовлення",path: "/fb/cashier",   icon: Coins,           roles: null,                                   moduleKey: "fb" },
-      { name: "Станція офіціанта",path: "/waiter",       icon: ClipboardList,   roles: null,                                   moduleKey: "fb_pos" },
+      { name: "Станція офіціанта",path: "/waiter",       icon: ClipboardList,   roles: null,                                   moduleKey: "fb_waiter" },
       { name: "F&B Каса (POS)",   path: "/fb-pos",       icon: Coins,           roles: null,                                   moduleKey: "fb_pos" },
       { name: "Доставка",         path: "/delivery",     icon: Truck,           roles: null,                                   moduleKey: "fb_pos" },
-      { name: "QR-замовлення",    path: "/qr-ordering",  icon: QrCode,          roles: null,                                   moduleKey: "fb" },
+      { name: "QR-замовлення",    path: "/qr-ordering",  icon: QrCode,          roles: null,                                   moduleKey: "fb_qr" },
       { name: "Мінібар",          path: "/minibar",      icon: Wine,            roles: null,                                   moduleKey: "fb,pms" },
     ],
   },
