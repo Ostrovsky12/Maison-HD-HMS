@@ -17,6 +17,7 @@ import { verifyToken } from "./lib/auth.js";
 import { scheduleBackups } from "./lib/backup.js";
 import { ensureTenantIsolationSchema } from "./lib/tenant-isolation-schema.js";
 import { ensureBankFeedSchema } from "./lib/bank-feed.js";
+import { ensurePilotSchema } from "./lib/pilot-schema.js";
 import { startPrivatBankSync } from "./lib/privatbank-autoclient.js";
 import { afterApplied as afterBankPaymentApplied } from "./routes/bank-feed.js";
 import { backfillModuleConfig } from "./lib/entitlements.js";
@@ -894,6 +895,8 @@ async function bootstrap() {
   }
   // Independent of the legacy bootstrap so a failure there cannot skip it.
   await ensureTenantIsolationSchema(logger);
+  // Invoices/acts/VAT and operations tables (migrations/005+).
+  await ensurePilotSchema(logger);
   try {
     await ensureBankFeedSchema();
     startPrivatBankSync((orgId, txId, applied, notify) => afterBankPaymentApplied(orgId, txId, applied, notify, logger), logger);

@@ -19,12 +19,15 @@ interface InvoiceItem {
   price: number;
   discount?: number;
   vatRate?: number;
+  /** "Без ПДВ" (not a VAT object) as opposed to a real 0% rate. */
+  vatExempt?: boolean;
   amount: number;
 }
 
 interface InvoiceSeller {
   name: string;
   type: string;
+  isVatPayer?: boolean;
   taxCode?: string;
   vatNumber?: string;
   iban?: string;
@@ -70,7 +73,19 @@ export interface InvoiceData {
   items: InvoiceItem[];
   legalEntities?: { id: number; name: string; isDefault: boolean }[];
   legalEntityId?: number | null;
+  /** Latest saved invoice of the booking; locked when paid or already has an act. */
+  savedInvoice?: {
+    id: number; invoiceNumber: string; status: string; paidAmount: number; amount: number;
+    locked: boolean; lockReason: "paid" | "partially_paid" | "has_act" | "cancelled" | null;
+  } | null;
 }
+
+const LOCK_LABELS: Record<string, string> = {
+  paid: "оплачено",
+  partially_paid: "частково оплачено",
+  has_act: "до нього сформовано акт",
+  cancelled: "скасовано",
+};
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -368,7 +383,12 @@ export function InvoiceModal({ data, bookingId, onClose, onReload }: InvoiceModa
   const [invoiceDate, setInvoiceDate] = useState<string>(data.date || new Date().toISOString().slice(0, 10));
   const [entityMenuOpen, setEntityMenuOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [savedInvoiceId, setSavedInvoiceId] = useState<number | null>(null);
+  const lockedInvoice = data.savedInvoice?.locked ? data.savedInvoice : null;
+  const [savedInvoiceId, setSavedInvoiceId] = useState<number | null>(
+    data.savedInvoice && !data.savedInvoice.locked ? data.savedInvoice.id : null,
+  );
+  const [invoiceNumber, setInvoiceNumber] = useState<string>(data.invoiceNumber);
+  const sellerPaysVat = data.seller?.isVatPayer !== false;
   const [showSendModal, setShowSendModal] = useState(false);
   const [showSplitBilling, setShowSplitBilling] = useState(false);
 
@@ -381,7 +401,7 @@ export function InvoiceModal({ data, bookingId, onClose, onReload }: InvoiceModa
 
   // ПДВ — внутрішня складова суми (inclusive), amount не змінюємо
   const applyGlobalVat = (rate: number) => {
-    setItems(prev => prev.map(it => ({ ...it, vatRate: rate })));
+    setItems(prev => prev.map(it => ({ ...it, vatRate: rate, vatExempt: rate === 0 })));
   };
 
   // VAT breakdown for UI totals block
@@ -403,7 +423,7 @@ export function InvoiceModal({ data, bookingId, onClose, onReload }: InvoiceModa
   const due = total - (data.booking.paidAmount || 0);
 
   const handlePrint = () => {
-    const html = buildPrintHtml({ ...data, date: invoiceDate, buyer, note }, buyer, items);
+    const html = buildPrintHtml({ ...data, invoiceNumber, date: invoiceDate, buyer, note }, buyer, items);
     const w = window.open("", "_blank", "width=900,height=700");
     if (!w) { toast({ title: "Дозвольте спливаючі вікна для друку", variant: "destructive" }); return; }
     w.document.write(html);
@@ -419,6 +439,7 @@ export function InvoiceModal({ data, bookingId, onClose, onReload }: InvoiceModa
       const next = [...prev];
       const numFields = ["qty", "price", "discount", "vatRate"];
       const it = { ...next[i], [field]: numFields.includes(field) ? Number(val) : val };
+      if (field === "vatRate") it.vatExempt = Number(val) === 0;
       const base = Math.round(it.qty * it.price * 100) / 100;
       const disc = it.discount || 0;
       it.amount = Math.max(0, Math.round((base - disc) * 100) / 100);
@@ -446,9 +467,10 @@ export function InvoiceModal({ data, bookingId, onClose, onReload }: InvoiceModa
 
   const handleSave = async () => {
     setSaving(true);
-    try {
+    const send = async (asNew: boolean) => {
       const payload = {
-        invoiceNumber: data.invoiceNumber,
+        invoiceId: asNew ? undefined : savedInvoiceId ?? undefined,
+        asNew: asNew || undefined,
         date: invoiceDate,
         dueDate: data.dueDate,
         legalEntityId: data.legalEntityId,
@@ -457,15 +479,29 @@ export function InvoiceModal({ data, bookingId, onClose, onReload }: InvoiceModa
         items,
         seller: data.seller,
       };
-      const resp = await fetch(`${API}/bookings/${bookingId}/invoice`, {
+      return fetch(`${API}/bookings/${bookingId}/invoice`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok()}` },
         body: JSON.stringify(payload),
       });
+    };
+    try {
+      // A paid invoice (or one with an act) is never overwritten: saving issues a new one.
+      let resp = await send(Boolean(lockedInvoice) && !savedInvoiceId);
+      if (resp.status === 409) {
+        const body = await resp.json().catch(() => ({}));
+        if (body.code !== "INVOICE_LOCKED") throw new Error(body.error || "save failed");
+        if (!window.confirm(`${body.error}\n\nСтворити новий рахунок на цю суму?`)) return;
+        resp = await send(true);
+      }
       if (!resp.ok) throw new Error((await resp.json()).error || "save failed");
       const saved = await resp.json();
       setSavedInvoiceId(saved.id);
-      toast({ title: "Рахунок збережено", description: `№ ${data.invoiceNumber}` });
+      if (saved.invoiceNumber) setInvoiceNumber(saved.invoiceNumber);
+      toast({
+        title: saved.created ? "Рахунок створено" : "Рахунок збережено",
+        description: `№ ${saved.invoiceNumber || invoiceNumber}`,
+      });
       setEditing(false);
     } catch (e: any) {
       toast({ title: "Помилка збереження", description: e.message, variant: "destructive" });
@@ -488,7 +524,7 @@ export function InvoiceModal({ data, bookingId, onClose, onReload }: InvoiceModa
             </div>
             <div>
               <div className="font-bold text-gray-900 text-sm">Рахунок-фактура</div>
-              <div className="text-xs text-gray-400">№ {data.invoiceNumber} · {fmtDate(data.date)}</div>
+              <div className="text-xs text-gray-400">№ {invoiceNumber} · {fmtDate(data.date)}</div>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -582,11 +618,23 @@ export function InvoiceModal({ data, bookingId, onClose, onReload }: InvoiceModa
         {/* ── Invoice Body ── */}
         <div className="p-6 space-y-6">
 
+          {lockedInvoice && !savedInvoiceId && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+              Рахунок № {lockedInvoice.invoiceNumber}: {LOCK_LABELS[lockedInvoice.lockReason || "paid"]}. Його не змінюємо.
+              Збереження створить новий рахунок (наприклад, на доплату).
+            </div>
+          )}
+          {!sellerPaysVat && (
+            <div className="rounded-xl border border-gray-200 bg-gray-50 px-4 py-2 text-xs text-gray-600">
+              Продавець не є платником ПДВ: рахунок виставляється без ПДВ.
+            </div>
+          )}
+
           {/* Header row */}
           <div className="flex items-start justify-between">
             <div>
               <h1 className="text-2xl font-black text-gray-900">РАХУНОК-ФАКТУРА</h1>
-              <p className="text-sm text-gray-400 mt-0.5">№ {data.invoiceNumber}</p>
+              <p className="text-sm text-gray-400 mt-0.5">№ {invoiceNumber}</p>
             </div>
             <div className="text-right space-y-1">
               <div className="text-xs text-gray-400">Дата рахунку</div>
@@ -715,6 +763,7 @@ export function InvoiceModal({ data, bookingId, onClose, onReload }: InvoiceModa
                       key={rate}
                       type="button"
                       onClick={() => applyGlobalVat(rate)}
+                      disabled={!sellerPaysVat && rate > 0}
                       className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
                         globalVatRate === rate
                           ? "bg-white shadow text-gray-900"
@@ -958,7 +1007,7 @@ export function InvoiceModal({ data, bookingId, onClose, onReload }: InvoiceModa
       {showSendModal && savedInvoiceId && (
         <SendInvoiceModal
           invoiceId={savedInvoiceId}
-          invoiceNumber={data.invoiceNumber}
+          invoiceNumber={invoiceNumber}
           total={total}
           guestName={buyer.name || data.booking.guestName || ""}
           onClose={() => setShowSendModal(false)}
@@ -969,7 +1018,7 @@ export function InvoiceModal({ data, bookingId, onClose, onReload }: InvoiceModa
       {showSplitBilling && savedInvoiceId && (
         <SplitBillingDialog
           invoiceId={savedInvoiceId}
-          invoiceNumber={data.invoiceNumber}
+          invoiceNumber={invoiceNumber}
           totalAmount={total}
           guestName={buyer.name || data.booking.guestName || ""}
           guestEmail={buyer.name ? undefined : undefined}

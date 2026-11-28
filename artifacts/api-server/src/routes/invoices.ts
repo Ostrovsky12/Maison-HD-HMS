@@ -7,6 +7,8 @@ import { requireAuth } from "../lib/auth.js";
 import { allocatePositiveFiscalItems, orchestrateFiscalization, isSubmissionEligible } from "../services/prro-orchestrator.js";
 import { submitDocument } from "./prro.js";
 import { calculateInvoiceTotals } from "../lib/invoice-totals.js";
+import { invoiceLockReason, invoiceHasAct, LOCK_MESSAGES } from "../lib/booking-invoice-save.js";
+import { nextInvoiceNumber } from "../lib/document-numbering.js";
 
 const router = Router();
 const PUBLIC_INVOICE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -199,7 +201,8 @@ router.post("/", requireAuth, async (req, res) => {
       return res.status(400).json({ error: "Некоректна сума ПДВ" });
     }
 
-    const num = invoiceNumber || `Р-${new Date().getFullYear()}-${String(bookingId || 0).padStart(4, "0")}`;
+    // Sequential per organization/year; the old fallback gave every invoice without a booking "Р-YYYY-0000".
+    const num = invoiceNumber || await nextInvoiceNumber((db as any).$client, orgId);
 
     const [invoice] = await db.insert(invoicesTable).values({
       organizationId: user.organizationId,
@@ -261,6 +264,16 @@ router.put("/:invoiceId", requireAuth, async (req, res) => {
     const access = await assertInvoiceAccess(invoiceId, user);
     if ("error" in access) return res.status(access.status).json({ error: access.error });
     const { invoiceType, status, amount, description, dueDate, buyer, items, seller, legalEntityId, bookingId: updBookingId, notes } = req.body;
+
+    // A paid / partly paid invoice or one with an act is a fiscal fact: only
+    // notes, description and due date may still change.
+    const lockReason = invoiceLockReason(access.invoice, await invoiceHasAct((db as any).$client, access.invoice.organizationId, invoiceId));
+    if (lockReason) {
+      const forbidden = { invoiceType, status, amount, buyer, items, seller, legalEntityId, bookingId: updBookingId };
+      if (Object.values(forbidden).some((v) => v !== undefined)) {
+        return res.status(409).json({ error: LOCK_MESSAGES[lockReason], code: "INVOICE_LOCKED" });
+      }
+    }
 
     // Validate related IDs belong to caller's org if provided
     const orgId = user.organizationId;
@@ -330,6 +343,10 @@ router.delete("/:invoiceId", requireAuth, async (req, res) => {
     const invoiceId = parseInt(String(req.params.invoiceId), 10);
     const access = await assertInvoiceAccess(invoiceId, user);
     if ("error" in access) return res.status(access.status).json({ error: access.error });
+    const lockReason = invoiceLockReason(access.invoice, await invoiceHasAct((db as any).$client, access.invoice.organizationId, invoiceId));
+    if (lockReason && lockReason !== "cancelled") {
+      return res.status(409).json({ error: "Оплачений рахунок або рахунок з актом видаляти не можна", code: "INVOICE_LOCKED" });
+    }
     // Scope delete predicate to organization for tenant callers
     const orgId = user.organizationId;
     const deleteCondition = orgId

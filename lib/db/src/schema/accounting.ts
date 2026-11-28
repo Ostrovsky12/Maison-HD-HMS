@@ -139,6 +139,9 @@ export const accountingDocumentsTable = pgTable("accounting_documents", {
   // Linking
   bookingId: integer("booking_id").references(() => bookingsTable.id),
   parentDocId: integer("parent_doc_id"),  // Для ПН → посилання на акт
+  // Act → source invoice link (one active act per invoice).
+  sourceInvoiceId: integer("source_invoice_id"),
+  sourceInvoiceKind: text("source_invoice_kind"), // booking_invoice | accounting_document
   relatedDocIds: text("related_doc_ids"), // JSON array
 
   // External integrations

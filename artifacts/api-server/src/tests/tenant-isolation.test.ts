@@ -1207,6 +1207,8 @@ describe("Invoice creation — tenant guard (organization_id required)", () => {
       }]),
     };
     vi.mocked(db.insert).mockReturnValueOnce(insertChain as any);
+    // Sequential number counter (document_counters) already at 6 → next is 7.
+    vi.mocked((db as any).$client.query).mockResolvedValueOnce({ rows: [{ last_value: 7 }] });
 
     const token = tokenFor(1, "owner");
 
@@ -1218,6 +1220,10 @@ describe("Invoice creation — tenant guard (organization_id required)", () => {
     // Guard passed; response is 201 Created from the route
     expect(res.status).toBe(201);
     expect(vi.mocked(db.insert)).toHaveBeenCalledTimes(1);
+    // No more shared "Р-YYYY-0000" for invoices without a booking.
+    expect(insertChain.values).toHaveBeenCalledWith(expect.objectContaining({
+      invoiceNumber: `Р-${new Date().getFullYear()}-0007`,
+    }));
   });
 });
 

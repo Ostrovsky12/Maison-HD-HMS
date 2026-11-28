@@ -1124,6 +1124,30 @@ function CreateActFromInvoiceDialog({
     onError: (e: any) => toast({ title: "Помилка", description: e.message, variant: "destructive" }),
   });
 
+  // Org switch: form the act automatically when the guest checks out.
+  const { data: docSettings } = useQuery({
+    queryKey: ["accounting", "document-settings"],
+    queryFn: async () => {
+      const r = await fetch(`${API_BASE}/api/accounting/settings/documents`, { headers: { Authorization: `Bearer ${tok()}` } });
+      return r.ok ? r.json() : { autoActOnCheckout: false };
+    },
+    enabled: !!invoice,
+    staleTime: 60_000,
+  });
+  const autoActMut = useMutation({
+    mutationFn: async (autoActOnCheckout: boolean) => {
+      const r = await fetch(`${API_BASE}/api/accounting/settings/documents`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${tok()}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ autoActOnCheckout }),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+      return r.json();
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["accounting", "document-settings"] }),
+    onError: (e: any) => toast({ title: "Помилка", description: e.message, variant: "destructive" }),
+  });
+
   if (!invoice) return null;
 
   return (
@@ -1262,6 +1286,15 @@ function CreateActFromInvoiceDialog({
             </div>
           </div>
         </div>
+
+        <label className="flex items-center gap-2 text-xs text-gray-600 pt-1">
+          <Switch
+            checked={docSettings?.autoActOnCheckout === true}
+            disabled={autoActMut.isPending}
+            onCheckedChange={(v) => autoActMut.mutate(v)}
+          />
+          Автоматично формувати акт з рахунку при виїзді гостя
+        </label>
 
         <div className="flex gap-3 justify-end pt-2">
           <Button variant="outline" onClick={onClose}>Скасувати</Button>
