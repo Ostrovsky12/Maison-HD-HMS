@@ -1,12 +1,15 @@
-import { pgTable, serial, integer, text, timestamp, date, real, json, pgEnum } from "drizzle-orm/pg-core";
+import { pgTable, serial, integer, text, timestamp, date, real, json, pgEnum, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { usersTable } from "./users";
+import { organizationsTable } from "./organizations";
 
 export const nightAuditStatusEnum = pgEnum("night_audit_status", ["pending", "completed", "failed"]);
 
 export const nightAuditsTable = pgTable("night_audits", {
   id: serial("id").primaryKey(),
+  // Nullable only for legacy rows created before tenant scoping (hidden from tenants).
+  organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "cascade" }),
   auditDate: date("audit_date").notNull(),
   totalUnits: integer("total_units").default(0),
   occupiedUnits: integer("occupied_units").default(0),
@@ -25,7 +28,9 @@ export const nightAuditsTable = pgTable("night_audits", {
   errors: json("errors").$type<string[]>().default([]),
   warnings: json("warnings").$type<string[]>().default([]),
   createdAt: timestamp("created_at").notNull().defaultNow(),
-});
+}, (t) => [
+  index("idx_night_audits_org_date").on(t.organizationId, t.auditDate.desc()),
+]);
 
 export const insertNightAuditSchema = createInsertSchema(nightAuditsTable).omit({ id: true, createdAt: true });
 export type InsertNightAudit = z.infer<typeof insertNightAuditSchema>;

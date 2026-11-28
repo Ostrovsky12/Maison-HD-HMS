@@ -3,6 +3,25 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../lib/auth.js";
 
+/**
+ * Guide content is global (not per tenant). Writes are allowed for a
+ * super_admin, or for an owner/admin of the organization named in
+ * GUIDE_ADMIN_ORG_ID (the venue that runs the guide).
+ */
+export function canEditGuide(user: any): boolean {
+  if (!user) return false;
+  if (user.role === "super_admin") return true;
+  const guideOrgId = parseInt(process.env.GUIDE_ADMIN_ORG_ID || "", 10);
+  return Number.isInteger(guideOrgId) && guideOrgId > 0
+    && user.organizationId === guideOrgId
+    && (user.role === "owner" || user.role === "admin");
+}
+
+function requireGuideEditor(req: any, res: any, next: any) {
+  if (!canEditGuide(req.user)) { res.status(403).json({ error: "Forbidden" }); return; }
+  next();
+}
+
 const router = Router();
 
 // ─── Helper: fetch location with category ────────────────────────────────────
@@ -152,7 +171,7 @@ router.get("/locations/:id", async (req, res) => {
 });
 
 // ─── POST /guide/locations ───────────────────────────────────────────────────
-router.post("/locations", async (req, res) => {
+router.post("/locations", requireAuth, requireGuideEditor, async (req, res) => {
   const b = req.body;
   const slug = b.slug || b.titleEn?.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "") || `loc-${Date.now()}`;
   const rows = await db.execute(sql`
@@ -177,9 +196,9 @@ router.post("/locations", async (req, res) => {
 });
 
 // ─── PUT /guide/locations/:id ────────────────────────────────────────────────
-router.put("/locations/:id", async (req, res) => {
+router.put("/locations/:id", requireAuth, requireGuideEditor, async (req, res) => {
   const b = req.body;
-  const id = parseInt(req.params.id);
+  const id = parseInt(String(req.params.id));
   await db.execute(sql`
     UPDATE guide_locations SET
       title_ua = ${b.titleUa}, title_en = ${b.titleEn},
@@ -202,14 +221,9 @@ router.put("/locations/:id", async (req, res) => {
 });
 
 // ─── DELETE /guide/locations/:id ─────────────────────────────────────────────
-router.delete("/locations/:id", requireAuth, async (req: any, res) => {
-  const orgId = req.user?.organizationId;
+router.delete("/locations/:id", requireAuth, requireGuideEditor, async (req: any, res) => {
   const id = parseInt(req.params.id);
-  if (orgId) {
-    await db.execute(sql`DELETE FROM guide_locations WHERE id = ${id} AND organization_id = ${orgId}`);
-  } else {
-    await db.execute(sql`DELETE FROM guide_locations WHERE id = ${id}`);
-  }
+  await db.execute(sql`DELETE FROM guide_locations WHERE id = ${id}`);
   res.status(204).end();
 });
 
@@ -248,7 +262,7 @@ router.get("/routes/:id", async (req, res) => {
 });
 
 // ─── POST /guide/routes ───────────────────────────────────────────────────────
-router.post("/routes", async (req, res) => {
+router.post("/routes", requireAuth, requireGuideEditor, async (req, res) => {
   const b = req.body;
   const rows = await db.execute(sql`
     INSERT INTO guide_routes
@@ -279,9 +293,9 @@ router.post("/routes", async (req, res) => {
 });
 
 // ─── PUT /guide/routes/:id ────────────────────────────────────────────────────
-router.put("/routes/:id", async (req, res) => {
+router.put("/routes/:id", requireAuth, requireGuideEditor, async (req, res) => {
   const b = req.body;
-  const id = parseInt(req.params.id);
+  const id = parseInt(String(req.params.id));
   await db.execute(sql`
     UPDATE guide_routes SET
       title_ua = ${b.titleUa}, title_en = ${b.titleEn},
@@ -314,14 +328,9 @@ router.put("/routes/:id", async (req, res) => {
 });
 
 // ─── DELETE /guide/routes/:id ─────────────────────────────────────────────────
-router.delete("/routes/:id", requireAuth, async (req: any, res) => {
-  const orgId = req.user?.organizationId;
+router.delete("/routes/:id", requireAuth, requireGuideEditor, async (req: any, res) => {
   const id = parseInt(req.params.id);
-  if (orgId) {
-    await db.execute(sql`DELETE FROM guide_routes WHERE id = ${id} AND organization_id = ${orgId}`);
-  } else {
-    await db.execute(sql`DELETE FROM guide_routes WHERE id = ${id}`);
-  }
+  await db.execute(sql`DELETE FROM guide_routes WHERE id = ${id}`);
   res.status(204).end();
 });
 
@@ -539,11 +548,11 @@ async function seedGuideDataIfEmpty() {
 }
 
 // ─── POST /guide/admin/force-seed ────────────────────────────────────────────
-// Admin-only: wipe and re-seed all guide data. Requires super-admin password.
-router.post("/admin/force-seed", async (req, res) => {
-  const pw = req.headers["x-admin-password"] || req.body?.password;
-  if (!pw || pw !== process.env["SUPER_ADMIN_PASSWORD"]) {
-    res.status(401).json({ error: "Unauthorized" }); return;
+// Admin-only: wipe and re-seed all guide data. Requires a super_admin token.
+router.post("/admin/force-seed", requireAuth, async (req: any, res) => {
+  // Destructive: wipes all guide content. Platform operators only.
+  if (req.user?.role !== "super_admin") {
+    res.status(403).json({ error: "Forbidden" }); return;
   }
   try {
     // Wipe existing guide data in dependency order

@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { invalidateEntitlements } from "../lib/entitlements.js";
 import { db } from "@workspace/db";
 import {
   organizationsTable, usersTable, propertiesTable, unitsTable,
@@ -216,8 +217,18 @@ router.patch("/tenants/:id", async (req, res) => {
         if (!mods.includes("fb_pos")) mods = [...mods, "fb_pos"];
         if (!mods.includes("fb_warehouse")) mods = [...mods, "fb_warehouse"];
       }
-      vals.push(JSON.stringify(mods));
-      setClauses.push(`enabled_modules = $${vals.length}`);
+      if (mods && typeof mods === "object" && !Array.isArray(mods)) {
+        // Boolean map from the admin panel: merge only module flags so that
+        // integration settings stored in the same column (posterConfig) survive.
+        const flags = Object.fromEntries(Object.entries(mods).filter(([, v]) => typeof v === "boolean"));
+        vals.push(JSON.stringify(flags));
+        const ph = `$${vals.length}::jsonb`;
+        setClauses.push(`enabled_modules = CASE WHEN jsonb_typeof(enabled_modules) = 'object' THEN enabled_modules || ${ph} ELSE ${ph} END`);
+      } else {
+        vals.push(JSON.stringify(mods));
+        setClauses.push(`enabled_modules = $${vals.length}`);
+      }
+      invalidateEntitlements(Number(id));
     }
 
     if (setClauses.length === 0) return res.json({ message: "No changes" });

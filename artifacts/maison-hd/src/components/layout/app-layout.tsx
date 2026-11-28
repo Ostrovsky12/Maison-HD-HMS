@@ -610,16 +610,23 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
   // Fetch org modules — only for non-super_admin (super_admin sees everything)
   const { data: orgData } = useGetMyOrganization();
-  // enabled_modules: null/undefined = all allowed; array = whitelist
-  const enabledModules: string[] | null = isSuperAdmin
+  // enabled_modules — same rules as the API (api-server/src/lib/entitlements.ts):
+  //   null/undefined → all allowed; array → whitelist;
+  //   object → module is off only when explicitly `false` (posterConfig etc. ignored).
+  const enabledModules: unknown = isSuperAdmin
     ? null
     : ((orgData as any)?.enabledModules ?? (orgData as any)?.enabled_modules ?? null);
 
-  const isModuleEnabled = (moduleKey?: string) => {
+  const MODULE_PARENT: Record<string, string> = { fb_pos: "fb", fb_warehouse: "fb", fb_analytics: "fb" };
+  const isModuleEnabled = (moduleKey?: string): boolean => {
     if (!moduleKey) return true;                         // no gate → always visible
     if (isSuperAdmin) return true;                       // super_admin sees everything
-    if (!enabledModules || !Array.isArray(enabledModules)) return true; // null / non-array → no restrictions
-    return enabledModules.includes(moduleKey);
+    const parent = MODULE_PARENT[moduleKey];
+    if (parent && !isModuleEnabled(parent)) return false;
+    if (!enabledModules) return true;
+    if (Array.isArray(enabledModules)) return enabledModules.includes(moduleKey);
+    if (typeof enabledModules === "object") return (enabledModules as Record<string, unknown>)[moduleKey] !== false;
+    return true;
   };
 
   const SidebarContent = () => (

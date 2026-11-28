@@ -15,6 +15,7 @@ import { createServer } from "http";
 import { registerClient, unregisterClient, getOnlinePeers, sendToClient } from "./lib/ws-broadcaster.js";
 import { verifyToken } from "./lib/auth.js";
 import { scheduleBackups } from "./lib/backup.js";
+import { ensureTenantIsolationSchema } from "./lib/tenant-isolation-schema.js";
 
 const rawPort = process.env["PORT"];
 
@@ -887,6 +888,8 @@ async function bootstrap() {
     // migration cleanup is outside the fiscal schema boundary.
     logger.error({ err }, "Legacy non-PRRO bootstrap error");
   }
+  // Independent of the legacy bootstrap so a failure there cannot skip it.
+  await ensureTenantIsolationSchema(logger);
   // Deliberately outside the legacy catch: fiscal failures must stop startup.
   await verifyPrroSchema(pool);
   logger.info("PRRO schema contract verified.");

@@ -27,3 +27,9 @@ export const aiConciergeSettingsTable = stub;
 export const aiConciergeAuditLogsTable = stub;
 // Proxy catches any other table that a transitively-loaded route might need
 export const _proxy = new Proxy(stub, { get: () => stub });
+export const nightAuditsTable = stub;
+export const kpiHistoryTable = stub;
+export const forecastsTable = stub;
+export const subscriptionsTable = stub;
+export const subscriptionInvoicesTable = stub;
+export const subscriptionPaymentsTable = stub;

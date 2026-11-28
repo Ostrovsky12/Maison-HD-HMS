@@ -8,8 +8,10 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { ShieldCheck, MapPin, Route, Tag, Lock } from "lucide-react";
 
-const ADMIN_PASSWORD = "dogoda2026";
-const STORAGE_KEY = "guide_admin_auth";
+// Admin access uses a regular Maison HD staff account (checked by the API).
+// No password is shipped in the frontend bundle.
+const STORAGE_KEY = "guide_admin_token";
+const ADMIN_ROLES = ["super_admin", "owner", "admin"];
 
 function StatCard({ label, value, icon: Icon, color }: { label: string; value: number | undefined; icon: React.ElementType; color: string }) {
   return (
@@ -96,16 +98,30 @@ function AdminDashboard() {
 }
 
 function LoginGate({ onSuccess }: { onSuccess: () => void }) {
+  const [email, setEmail] = useState("");
   const [pw, setPw] = useState("");
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (pw === ADMIN_PASSWORD) {
-      localStorage.setItem(STORAGE_KEY, "1");
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password: pw }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j?.token) { setError("Невірний email або пароль"); return; }
+      if (!ADMIN_ROLES.includes(j.user?.role)) { setError("Недостатньо прав"); return; }
+      sessionStorage.setItem(STORAGE_KEY, j.token);
       onSuccess();
-    } else {
-      setError(true);
+    } catch {
+      setError("Помилка з'єднання");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -117,19 +133,26 @@ function LoginGate({ onSuccess }: { onSuccess: () => void }) {
             <Lock className="w-8 h-8 text-primary" />
           </div>
           <h1 className="text-2xl font-serif text-foreground">Адмін</h1>
-          <p className="text-sm text-muted-foreground">Введіть пароль для доступу</p>
+          <p className="text-sm text-muted-foreground">Увійдіть обліковим записом Maison HD</p>
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
+          <Input
+            type="email"
+            placeholder="Email"
+            value={email}
+            onChange={e => { setEmail(e.target.value); setError(null); }}
+            className="h-12 rounded-2xl text-center text-base"
+            autoFocus
+          />
           <Input
             type="password"
             placeholder="Пароль"
             value={pw}
-            onChange={e => { setPw(e.target.value); setError(false); }}
+            onChange={e => { setPw(e.target.value); setError(null); }}
             className={`h-12 rounded-2xl text-center text-base ${error ? "border-red-400 focus-visible:ring-red-300" : ""}`}
-            autoFocus
           />
-          {error && <p className="text-xs text-red-500 text-center">Невірний пароль</p>}
-          <Button type="submit" className="w-full h-12 rounded-2xl text-base font-medium">
+          {error && <p className="text-xs text-red-500 text-center">{error}</p>}
+          <Button type="submit" disabled={busy} className="w-full h-12 rounded-2xl text-base font-medium">
             Увійти
           </Button>
         </form>
@@ -139,7 +162,7 @@ function LoginGate({ onSuccess }: { onSuccess: () => void }) {
 }
 
 export default function AdminPage() {
-  const [authed, setAuthed] = useState(() => localStorage.getItem(STORAGE_KEY) === "1");
+  const [authed, setAuthed] = useState(() => !!sessionStorage.getItem(STORAGE_KEY));
 
   if (!authed) {
     return <LoginGate onSuccess={() => setAuthed(true)} />;

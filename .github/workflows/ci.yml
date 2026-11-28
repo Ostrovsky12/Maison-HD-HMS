@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: API tests, migrations, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: maison_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/maison_ci
+      # Test-only placeholders. Real secrets are never needed by the test suite.
+      JWT_SECRET: ci-test-secret-not-for-production-0123456789
+      SESSION_SECRET: ci-test-secret-not-for-production-0123456789
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Unit tests (mocked DB)
+        run: pnpm --filter @workspace/api-server exec vitest run
+
+      - name: Provision schema (drizzle push on the empty CI database)
+        run: pnpm --filter @workspace/db run push-force
+
+      - name: Tenant isolation migration is idempotent
+        run: |
+          for i in 1 2; do
+            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f artifacts/api-server/migrations/002_tenant_isolation.sql
+          done
+
+      - name: Integration tests (real PostgreSQL)
+        env:
+          BOOKING_DRAFT_DB_TEST: "1"
+          QR_CONFIRM_DB_TEST: "1"
+          SERVIO_INVENTORY_DB_TEST: "1"
+          QR_SERVICE_DB_TEST: "1"
+        run: |
+          pnpm --filter @workspace/api-server exec vitest run \
+            src/tests/booking-drafts.integration.test.ts \
+            src/tests/fb-guest-confirmation.integration.test.ts \
+            src/tests/servio-inventory.integration.test.ts \
+            src/tests/fb-service-points.integration.test.ts
+          pnpm --filter @workspace/api-server exec vitest run --config vitest.integration.config.ts
+
+      - name: Build API server
+        run: pnpm --filter @workspace/api-server run build
+
+      # The repository currently has ~800 pre-existing type errors (mostly
+      # TS7030 "not all code paths return a value"). Reported, not blocking,
+      # until they are cleaned up; then remove continue-on-error.
+      - name: Typecheck (informational)
+        continue-on-error: true
+        run: pnpm run typecheck

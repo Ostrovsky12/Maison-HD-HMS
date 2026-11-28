@@ -3,6 +3,17 @@ import { db } from "@workspace/db";
 import { bookingsTable, unitsTable, propertiesTable, paymentsTable, guestsTable, kpiHistoryTable, forecastsTable } from "@workspace/db/schema";
 import { eq, and, gte, lte, inArray, count, sum, sql, desc, asc } from "drizzle-orm";
 import { requireAuth } from "../lib/auth.js";
+import { resolveTenantScope, visiblePropertyIds, visibleUnitIds, unitIdsForProperties, scopeCondition, getOrgUnitIds } from "../lib/tenant-scope.js";
+
+/** KPI snapshots and forecasts are per-organization; returns null (and responds 403) when the caller has none. */
+function requireOrgId(req: any, res: any): number | null {
+  const scope = resolveTenantScope(req.user);
+  if (scope.kind !== "org") {
+    res.status(403).json({ error: "Forbidden", message: "Organization context required" });
+    return null;
+  }
+  return scope.orgId;
+}
 
 const router = Router();
 
@@ -13,22 +24,15 @@ router.get("/dashboard", requireAuth, async (req, res) => {
   const to = (dateTo as string) || new Date().toISOString().split("T")[0];
   const today = new Date().toISOString().split("T")[0];
 
-  let propIds: number[] = [];
-  if (user.organizationId) {
-    const props = await db.select({ id: propertiesTable.id }).from(propertiesTable)
-      .where(eq(propertiesTable.organizationId, user.organizationId));
-    propIds = props.map(p => p.id);
-  }
-
-  let unitIds: number[] = [];
-  if (propIds.length > 0) {
-    const units = await db.select({ id: unitsTable.id }).from(unitsTable)
-      .where(inArray(unitsTable.propertyId, propIds));
-    unitIds = units.map(u => u.id);
-  }
+  // null = platform operator without org (no restriction); [] = tenant with nothing yet (match nothing).
+  const visibleProps = await visiblePropertyIds(user);
+  const scopedUnitIds = visibleProps === null ? null : await unitIdsForProperties(visibleProps);
+  const propIds: number[] = visibleProps ?? [];
+  const unitIds: number[] = scopedUnitIds ?? [];
+  const bookingScope = scopeCondition(bookingsTable.unitId, scopedUnitIds);
 
   const baseConditions: any[] = [];
-  if (unitIds.length > 0) baseConditions.push(inArray(bookingsTable.unitId, unitIds));
+  if (bookingScope) baseConditions.push(bookingScope);
   baseConditions.push(gte(bookingsTable.checkIn, from));
   baseConditions.push(lte(bookingsTable.checkIn, to));
 
@@ -51,14 +55,14 @@ router.get("/dashboard", requireAuth, async (req, res) => {
 
   const checkedInToday = await db.select({ count: count() }).from(bookingsTable)
     .where(and(
-      unitIds.length > 0 ? inArray(bookingsTable.unitId, unitIds) : sql`true`,
+      bookingScope ?? sql`true`,
       eq(bookingsTable.checkIn, today),
       inArray(bookingsTable.status, ["confirmed", "checked_in"])
     ));
 
   const checkingOutToday = await db.select({ count: count() }).from(bookingsTable)
     .where(and(
-      unitIds.length > 0 ? inArray(bookingsTable.unitId, unitIds) : sql`true`,
+      bookingScope ?? sql`true`,
       eq(bookingsTable.checkOut, today),
       inArray(bookingsTable.status, ["checked_in", "confirmed"])
     ));
@@ -106,7 +110,7 @@ router.get("/dashboard", requireAuth, async (req, res) => {
   }).from(bookingsTable)
     .leftJoin(guestsTable, eq(bookingsTable.guestId, guestsTable.id))
     .leftJoin(unitsTable, eq(bookingsTable.unitId, unitsTable.id))
-    .where(unitIds.length > 0 ? inArray(bookingsTable.unitId, unitIds) : undefined)
+    .where(bookingScope)
     .orderBy(desc(bookingsTable.createdAt))
     .limit(10);
 
@@ -134,16 +138,8 @@ router.get("/occupancy", requireAuth, async (req, res) => {
   const from = (dateFrom as string) || new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
   const to = (dateTo as string) || new Date().toISOString().split("T")[0];
 
-  let propIds: number[] = [];
-  if (user.organizationId) {
-    const props = await db.select({ id: propertiesTable.id }).from(propertiesTable)
-      .where(eq(propertiesTable.organizationId, user.organizationId));
-    propIds = props.map(p => p.id);
-  }
-  const units = propIds.length > 0
-    ? await db.select({ id: unitsTable.id }).from(unitsTable).where(inArray(unitsTable.propertyId, propIds))
-    : await db.select({ id: unitsTable.id }).from(unitsTable);
-  const unitIds = units.map(u => u.id);
+  const scopedUnitIds = await visibleUnitIds(user);
+  const unitIds = scopedUnitIds ?? (await db.select({ id: unitsTable.id }).from(unitsTable)).map(u => u.id);
   const totalUnits = unitIds.length;
 
   const bookings = unitIds.length > 0
@@ -183,32 +179,26 @@ router.get("/occupancy", requireAuth, async (req, res) => {
 });
 
 router.get("/kpi", requireAuth, async (req, res) => {
+  const orgId = requireOrgId(req, res);
+  if (orgId === null) return;
   const { days } = req.query;
   const daysNum = parseInt(days as string) || 90;
   const fromDate = new Date(Date.now() - daysNum * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
 
   const kpis = await db.select().from(kpiHistoryTable)
-    .where(gte(kpiHistoryTable.date, fromDate))
+    .where(and(eq(kpiHistoryTable.organizationId, orgId), gte(kpiHistoryTable.date, fromDate)))
     .orderBy(asc(kpiHistoryTable.date));
 
   res.json(kpis);
 });
 
 router.post("/kpi/generate", requireAuth, async (req, res) => {
-  const user = (req as any).user;
+  const orgId = requireOrgId(req, res);
+  if (orgId === null) return;
   const today = new Date().toISOString().split("T")[0];
   const from30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
 
-  let propIds: number[] = [];
-  if (user.organizationId) {
-    const props = await db.select({ id: propertiesTable.id }).from(propertiesTable)
-      .where(eq(propertiesTable.organizationId, user.organizationId));
-    propIds = props.map(p => p.id);
-  }
-  const units = propIds.length > 0
-    ? await db.select({ id: unitsTable.id }).from(unitsTable).where(inArray(unitsTable.propertyId, propIds))
-    : await db.select({ id: unitsTable.id }).from(unitsTable);
-  const unitIds = units.map(u => u.id);
+  const unitIds = await getOrgUnitIds(orgId);
   const totalUnits = unitIds.length;
 
   const bookings = unitIds.length > 0
@@ -236,7 +226,8 @@ router.post("/kpi/generate", requireAuth, async (req, res) => {
     ? bookings.reduce((s, b) => s + Math.max(1, Math.ceil((new Date(b.checkOut).getTime() - new Date(b.checkIn).getTime()) / (1000 * 60 * 60 * 24))), 0) / bookings.length
     : 0;
 
-  const [existing] = await db.select().from(kpiHistoryTable).where(eq(kpiHistoryTable.date, today)).limit(1);
+  const kpiKey = and(eq(kpiHistoryTable.organizationId, orgId), eq(kpiHistoryTable.date, today));
+  const [existing] = await db.select().from(kpiHistoryTable).where(kpiKey).limit(1);
 
   let kpi;
   if (existing) {
@@ -250,9 +241,10 @@ router.post("/kpi/generate", requireAuth, async (req, res) => {
       avgStay: Math.round(avgStay * 10) / 10,
       totalUnits,
       newBookings: bookings.length,
-    }).where(eq(kpiHistoryTable.date, today)).returning();
+    }).where(kpiKey).returning();
   } else {
     [kpi] = await db.insert(kpiHistoryTable).values({
+      organizationId: orgId,
       date: today,
       occupancyRate: Math.round(occupancyRate * 10) / 10,
       adr: Math.round(adr * 100) / 100,
@@ -270,24 +262,28 @@ router.post("/kpi/generate", requireAuth, async (req, res) => {
 });
 
 router.get("/forecast", requireAuth, async (req, res) => {
+  const orgId = requireOrgId(req, res);
+  if (orgId === null) return;
   const { days } = req.query;
   const daysNum = parseInt(days as string) || 30;
   const today = new Date().toISOString().split("T")[0];
   const toDate = new Date(Date.now() + daysNum * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
 
   const forecasts = await db.select().from(forecastsTable)
-    .where(and(gte(forecastsTable.forecastDate, today), lte(forecastsTable.forecastDate, toDate)))
+    .where(and(eq(forecastsTable.organizationId, orgId), gte(forecastsTable.forecastDate, today), lte(forecastsTable.forecastDate, toDate)))
     .orderBy(asc(forecastsTable.forecastDate));
 
   res.json(forecasts);
 });
 
 router.post("/forecast/generate", requireAuth, async (req, res) => {
-  const user = (req as any).user;
+  const orgId = requireOrgId(req, res);
+  if (orgId === null) return;
   const { days } = req.query;
   const daysNum = parseInt(days as string) || 30;
 
   const history = await db.select().from(kpiHistoryTable)
+    .where(eq(kpiHistoryTable.organizationId, orgId))
     .orderBy(desc(kpiHistoryTable.date))
     .limit(90);
 
@@ -321,7 +317,8 @@ router.post("/forecast/generate", requireAuth, async (req, res) => {
     const predictedAdr = avgAdr * seasonFactor * weekdayFactor;
     const ci = stdDev * 1.96;
 
-    const existing = await db.select().from(forecastsTable).where(eq(forecastsTable.forecastDate, dateStr)).limit(1);
+    const forecastKey = and(eq(forecastsTable.organizationId, orgId), eq(forecastsTable.forecastDate, dateStr));
+    const existing = await db.select().from(forecastsTable).where(forecastKey).limit(1);
     let forecast;
     if (existing.length > 0) {
       [forecast] = await db.update(forecastsTable).set({
@@ -332,9 +329,10 @@ router.post("/forecast/generate", requireAuth, async (req, res) => {
         confidenceUpper: Math.round(Math.min(100, predicted + ci) * 10) / 10,
         seasonFactor,
         generatedAt: new Date(),
-      }).where(eq(forecastsTable.forecastDate, dateStr)).returning();
+      }).where(forecastKey).returning();
     } else {
       [forecast] = await db.insert(forecastsTable).values({
+        organizationId: orgId,
         forecastDate: dateStr,
         predictedOccupancy: Math.round(predicted * 10) / 10,
         predictedAdr: Math.round(predictedAdr * 100) / 100,
@@ -352,12 +350,13 @@ router.post("/forecast/generate", requireAuth, async (req, res) => {
 });
 
 router.get("/summary", requireAuth, async (req, res) => {
-  const user = (req as any).user;
+  const orgId = requireOrgId(req, res);
+  if (orgId === null) return;
   const today = new Date().toISOString().split("T")[0];
   const thisMonth = today.slice(0, 7);
 
   const recentKpi = await db.select().from(kpiHistoryTable)
-    .where(sql`${kpiHistoryTable.date} >= ${thisMonth + '-01'}`)
+    .where(and(eq(kpiHistoryTable.organizationId, orgId), sql`${kpiHistoryTable.date} >= ${thisMonth + '-01'}`))
     .orderBy(desc(kpiHistoryTable.date));
 
   const avgOccupancy = recentKpi.length > 0
@@ -369,7 +368,7 @@ router.get("/summary", requireAuth, async (req, res) => {
   const totalRevenue = recentKpi.reduce((s, k) => s + k.totalRevenue, 0);
 
   const nextForecast = await db.select().from(forecastsTable)
-    .where(gte(forecastsTable.forecastDate, today))
+    .where(and(eq(forecastsTable.organizationId, orgId), gte(forecastsTable.forecastDate, today)))
     .orderBy(asc(forecastsTable.forecastDate))
     .limit(7);
 
@@ -497,6 +496,8 @@ router.get("/channels", requireAuth, async (req, res) => {
 });
 
 router.get("/reports/monthly", requireAuth, async (req, res) => {
+  const orgId = requireOrgId(req, res);
+  if (orgId === null) return;
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
   const month = parseInt(req.query.month as string) || (new Date().getMonth() + 1);
 
@@ -505,7 +506,7 @@ router.get("/reports/monthly", requireAuth, async (req, res) => {
   const endDate = `${year}-${String(month).padStart(2, "0")}-${String(endDay).padStart(2, "0")}`;
 
   const data = await db.select().from(kpiHistoryTable)
-    .where(and(gte(kpiHistoryTable.date, startDate), lte(kpiHistoryTable.date, endDate)))
+    .where(and(eq(kpiHistoryTable.organizationId, orgId), gte(kpiHistoryTable.date, startDate), lte(kpiHistoryTable.date, endDate)))
     .orderBy(asc(kpiHistoryTable.date));
 
   const totalRevenue = data.reduce((s, d) => s + d.totalRevenue, 0);
