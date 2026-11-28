@@ -24,6 +24,30 @@ export const prroRegistersTable = pgTable("prro_registers", {
   isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  // DPS fiscal-server protocol (ЄВПЕЗ), see migrations/0016_prro_fiscal_server.sql
+  /** CASHDESKNUM: local PRRO number from form 1-ПРРО. */
+  cashDeskNumber: varchar("cash_desk_number", { length: 64 }),
+  /** Send documents with <TESTING>true</TESTING> (not fiscal). */
+  testing: boolean("testing").notNull().default(false),
+  vatPayer: boolean("vat_payer").notNull().default(false),
+  /** IPN of the VAT payer (12 digits). */
+  vatNumber: varchar("vat_number", { length: 12 }),
+  taxLetters: jsonb("tax_letters").notNull().default({}),
+  accommodationVat: varchar("accommodation_vat", { length: 8 }).notNull().default("7"),
+  /** Next continuous local document number (ORDERNUM). */
+  nextLocalNumber: integer("next_local_number").notNull().default(1),
+  mode: varchar("mode", { length: 16 }).notNull().default("online"),
+  offlineSessionId: varchar("offline_session_id", { length: 32 }),
+  offlineSeed: varchar("offline_seed", { length: 64 }),
+  offlineNextNumber: integer("offline_next_number").notNull().default(1),
+  offlineStartedAt: timestamp("offline_started_at", { withTimezone: true }),
+  offlineLastHash: varchar("offline_last_hash", { length: 64 }),
+  offlineMonth: varchar("offline_month", { length: 7 }),
+  offlineMonthMinutes: integer("offline_month_minutes").notNull().default(0),
+  pendingReconcileDocumentId: integer("pending_reconcile_document_id"),
+  leaseToken: varchar("lease_token", { length: 64 }),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
 }, table => ({
   orgEntityIdx: index("prro_registers_org_entity_idx").on(table.organizationId, table.legalEntityId),
   orgDeviceUq: uniqueIndex("prro_registers_org_device_uq").on(table.organizationId, table.deviceId),
@@ -86,12 +110,29 @@ export const fiscalDocumentsTable = pgTable("fiscal_documents", {
   submittedAt: timestamp("submitted_at", { withTimezone: true }),
   fiscalizedAt: timestamp("fiscalized_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  /** UID (GUID) of the DPS document, stable across retries. */
+  uid: varchar("uid", { length: 36 }),
+  testing: boolean("testing").notNull().default(false),
+  offline: boolean("offline").notNull().default(false),
+  offlineSessionId: varchar("offline_session_id", { length: 32 }),
+  /** PREVDOCHASH written into an offline document. */
+  prevDocHash: varchar("prev_doc_hash", { length: 64 }),
+  /** SHA-256 of the signed block; previous_hash links documents of a register. */
+  signedHash: varchar("signed_hash", { length: 64 }),
+  /** When the fiscal server accepted the document (offline: the package). */
+  deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  /** Lines, payments and taxes exactly as written into the XML. */
+  fiscalContent: jsonb("fiscal_content"),
+  originalDocumentId: integer("original_document_id"),
 }, table => ({
   orgCreatedIdx: index("fiscal_documents_org_created_idx").on(table.organizationId, table.createdAt),
   sellerSourceIdx: index("fiscal_documents_seller_source_idx").on(table.organizationId, table.legalEntityId, table.sourceType, table.sourceId),
   idempotencyUq: uniqueIndex("fiscal_documents_idempotency_uq").on(table.organizationId, table.idempotencyKey),
   hashIdx: index("fiscal_documents_hash_idx").on(table.organizationId, table.contentHash),
   retryIdx: index("fiscal_documents_retry_idx").on(table.status, table.nextRetryAt),
+  registerLocalUq: uniqueIndex("fiscal_documents_register_local_uq")
+    .on(table.organizationId, table.registerId, table.localNumber)
+    .where(sql`${table.localNumber} IS NOT NULL`),
 }));
 
 export const fiscalEventsTable = pgTable("fiscal_events", {

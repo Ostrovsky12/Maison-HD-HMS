@@ -7,6 +7,7 @@ import { canConfirmGuestItems, confirmGuestItems, GuestConfirmationError, hasUnc
 import { ConfirmGuestOrderItemsBody } from "@workspace/api-zod";
 import { allocatePositiveFiscalItems, orchestrateFiscalization, isSubmissionEligible } from "../services/prro-orchestrator.js";
 import { submitDocument } from "./prro.js";
+import { refundFiscalSales } from "../services/prro-refund.js";
 import { isPosterManagedOrder } from "../lib/poster-order-bridge.js";
 
 const router = Router();
@@ -1431,6 +1432,9 @@ router.post("/orders/:id/return", requireAuth, async (req: any, res) => {
     );
     if (!orig.rows.length) { res.status(404).json({ error: "Замовлення не знайдено або не закрите" }); return; }
     const order = orig.rows[0];
+    if (String(order.notes || "").includes("[ПОВЕРНЕНО]")) {
+      res.status(409).json({ error: "Замовлення вже повернено" }); return;
+    }
     const returnNum = `RET-${order.receipt_number || orderId}`;
     const retR = await db_.query(
       `INSERT INTO fb_orders
@@ -1446,7 +1450,17 @@ router.post("/orders/:id/return", requireAuth, async (req: any, res) => {
     await db_.query(
       `UPDATE fb_orders SET notes=CONCAT(COALESCE(notes,''), ' [ПОВЕРНЕНО]'), updated_at=NOW() WHERE id=$1 AND organization_id=$2`, [orderId, orgId]
     );
-    res.json({ returnOrder: retR.rows[0] });
+    // Fiscal refund (видатковий чек) for every seller's fiscal sale of the order.
+    let fiscalization: any = null;
+    try {
+      fiscalization = await refundFiscalSales({
+        organizationId: orgId, sourceType: "fb_order", sourceId: String(orderId),
+        createdBy: req.user?.userId, requestId: String(req.id ?? ""),
+      });
+    } catch (error: any) {
+      fiscalization = { status: "error", error: error?.message ?? "Помилка фіскального повернення" };
+    }
+    res.json({ returnOrder: retR.rows[0], fiscalization });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 

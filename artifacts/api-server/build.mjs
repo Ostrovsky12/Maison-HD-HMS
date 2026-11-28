@@ -121,13 +121,9 @@ globalThis.__dirname = __bannerPath.dirname(globalThis.__filename);
     `,
     },
   });
-  await mkdir(path.join(distDir, "proto"), { recursive: true });
-  await copyFile(
-    path.join(artifactDir, "src/proto/dps-prro.proto"),
-    path.join(distDir, "proto/dps-prro.proto"),
-  );
+  // Official DPS PRRO XSD schemas (check01/zrep01/ticket01), stored as UTF-8.
   await mkdir(path.join(distDir, "schemas"), { recursive: true });
-  await Promise.all(["dps-check.xsd", "dps-zreport.xsd"].map(file => copyFile(
+  await Promise.all(["check01.xsd", "zrep01.xsd", "ticket01.xsd"].map(file => copyFile(
     path.join(artifactDir, "src/schemas", file),
     path.join(distDir, "schemas", file),
   )));

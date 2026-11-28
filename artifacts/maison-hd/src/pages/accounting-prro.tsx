@@ -221,11 +221,21 @@ function RegisterFormDialog({ isOpen, entityId, register, onClose }: { isOpen: b
   const [fiscalNumber, setFiscalNumber] = useState("");
   const [locationName, setLocationName] = useState("");
   const [locationAddress, setLocationAddress] = useState("");
+  const [cashDeskNumber, setCashDeskNumber] = useState("");
+  const [testing, setTesting] = useState(true);
+  const [vatPayer, setVatPayer] = useState(false);
+  const [vatNumber, setVatNumber] = useState("");
+  const [offlineAllowed, setOfflineAllowed] = useState(true);
   const { toast } = useToast();
   const qc = useQueryClient();
 
   useEffect(() => {
     if (isOpen) {
+      setCashDeskNumber(register?.cashDeskNumber || "");
+      setTesting(register?.testing ?? true);
+      setVatPayer(register?.vatPayer ?? false);
+      setVatNumber(register?.vatNumber || "");
+      setOfflineAllowed(register?.offlineAllowed ?? true);
       setName(register?.name || "");
       setDeviceId(register?.deviceId || register?.checkbox_id || "");
       setFiscalNumber(register?.fiscalNumber || "");
@@ -257,7 +267,7 @@ function RegisterFormDialog({ isOpen, entityId, register, onClose }: { isOpen: b
         <DialogDescription className="sr-only">
           Налаштування реєстратора розрахункових операцій для вибраної юридичної особи.
         </DialogDescription>
-        <form onSubmit={(e) => { e.preventDefault(); mut.mutate({ name, deviceId, fiscalNumber, locationName, locationAddress }); }} className="space-y-4 mt-2">
+        <form onSubmit={(e) => { e.preventDefault(); mut.mutate({ name, deviceId, fiscalNumber, cashDeskNumber, locationName, locationAddress, testing, vatPayer, vatNumber: vatPayer ? vatNumber : null, offlineAllowed }); }} className="space-y-4 mt-2">
            <div>
              <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block mb-2">Назва каси</label>
              <Input value={name} onChange={e=>setName(e.target.value)} required data-testid="input-reg-name" />
@@ -270,6 +280,21 @@ function RegisterFormDialog({ isOpen, entityId, register, onClose }: { isOpen: b
               <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block mb-2">Фіскальний номер</label>
               <Input value={fiscalNumber} onChange={e=>setFiscalNumber(e.target.value)} required data-testid="input-reg-fiscal" />
            </div>
+           <div>
+              <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block mb-2">Локальний номер ПРРО (з 1-ПРРО)</label>
+              <Input value={cashDeskNumber} onChange={e=>setCashDeskNumber(e.target.value)} required inputMode="numeric" data-testid="input-reg-cashdesk" />
+           </div>
+           <div className="space-y-2 text-sm">
+             <label className="flex items-center gap-2"><input type="checkbox" checked={testing} onChange={e=>setTesting(e.target.checked)} data-testid="input-reg-testing" /> Тестовий режим (чеки не фіскальні)</label>
+             <label className="flex items-center gap-2"><input type="checkbox" checked={offlineAllowed} onChange={e=>setOfflineAllowed(e.target.checked)} data-testid="input-reg-offline" /> Дозволити офлайн-режим</label>
+             <label className="flex items-center gap-2"><input type="checkbox" checked={vatPayer} onChange={e=>setVatPayer(e.target.checked)} data-testid="input-reg-vat" /> Платник ПДВ</label>
+           </div>
+           {vatPayer && (
+             <div>
+               <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block mb-2">ІПН платника ПДВ</label>
+               <Input value={vatNumber} onChange={e=>setVatNumber(e.target.value)} required inputMode="numeric" data-testid="input-reg-vatnumber" />
+             </div>
+           )}
            <div className="grid grid-cols-2 gap-4">
              <div>
                <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block mb-2">Назва точки</label>
@@ -404,6 +429,33 @@ function OverviewTab() {
     onError: (e: any) => toast({ title: "Помилка X-звіту", description: e.message, variant: "destructive" })
   });
 
+  const cashMut = useMutation({
+    mutationFn: ({ id, kind, amount }: { id: string, kind: "deposit" | "issue", amount: number }) =>
+      apiFetch(`/prro/registers/${id}/cash`, { method: "POST", body: JSON.stringify({ kind, amount, idempotencyKey: crypto.randomUUID() }) }),
+    onSuccess: () => {
+      toast({ title: "Службову операцію зафіксовано" });
+      qc.invalidateQueries({ queryKey: ["accounting-prro-overview"] });
+    },
+    onError: (e: any) => toast({ title: "Помилка службової операції", description: e.message, variant: "destructive" })
+  });
+
+  const syncMut = useMutation({
+    mutationFn: (id: string) => apiFetch(`/prro/registers/${id}/offline/sync`, { method: "POST" }),
+    onSuccess: () => {
+      toast({ title: "Офлайн-документи передано до ДПС" });
+      qc.invalidateQueries({ queryKey: ["accounting-prro-overview"] });
+    },
+    onError: (e: any) => toast({ title: "Помилка синхронізації", description: e.message, variant: "destructive" })
+  });
+
+  const askCash = (id: string, kind: "deposit" | "issue") => {
+    const raw = window.prompt(kind === "deposit" ? "Службове внесення, грн" : "Службова видача, грн");
+    if (!raw) return;
+    const amount = Number(raw.replace(",", "."));
+    if (!Number.isFinite(amount) || amount <= 0) return void toast({ title: "Некоректна сума", variant: "destructive" });
+    cashMut.mutate({ id, kind, amount });
+  };
+
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
     queryKey: ["accounting-prro-overview"],
     queryFn: () => apiFetch("/prro/accountant/overview"),
@@ -515,10 +567,15 @@ function OverviewTab() {
                       </td>
                       <td className="px-5 py-4 align-top text-right">
                         <div className="flex flex-wrap items-center justify-end gap-2">
+                          {reg.mode === "offline" && (
+                            <Button variant="outline" size="sm" className="h-8 text-xs px-2.5 border-amber-300 text-amber-700" onClick={() => syncMut.mutate(reg.id)} disabled={syncMut.isPending} data-testid={`btn-sync-reg-${reg.id}`}>Офлайн: передати в ДПС</Button>
+                          )}
                           <Button variant="ghost" size="sm" className="h-8 text-xs px-2.5" onClick={() => setRegisterForm({ isOpen: true, register: reg })} data-testid={`btn-edit-reg-${reg.id}`}>Редагувати</Button>
                           {reg.activeShift ? (
                             <>
                               <Button variant="outline" size="sm" className="h-8 text-xs px-2.5" onClick={() => xReportMut.mutate(reg.id)} disabled={xReportMut.isPending} data-testid={`btn-x-reg-${reg.id}`}>X-звіт</Button>
+                              <Button variant="outline" size="sm" className="h-8 text-xs px-2.5" onClick={() => askCash(reg.id, "deposit")} disabled={cashMut.isPending} data-testid={`btn-cash-in-${reg.id}`}>Внесення</Button>
+                              <Button variant="outline" size="sm" className="h-8 text-xs px-2.5" onClick={() => askCash(reg.id, "issue")} disabled={cashMut.isPending} data-testid={`btn-cash-out-${reg.id}`}>Видача</Button>
                               <Button variant="destructive" size="sm" className="h-8 text-xs px-2.5" onClick={() => setCloseShiftConfirm({ isOpen: true, registerId: reg.id, shiftId: reg.activeShift.id })} data-testid={`btn-close-reg-${reg.id}`}>Z-звіт (Закрити)</Button>
                             </>
                           ) : (
