@@ -6,7 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Wrench, AlertTriangle, Clock, CheckCircle2, AlertCircle,
   ChevronRight, Building2, MapPin, Play, PackageX, LogOut,
-  Bell, BellOff, RefreshCw, ChevronDown, ChevronUp, User,
+  Bell, BellOff, RefreshCw, ChevronDown, ChevronUp, User, Gauge,
 } from "lucide-react";
 import { usePushNotifications } from "@/hooks/use-push-notifications";
 
@@ -279,6 +279,9 @@ export default function TechPage() {
           <button onClick={() => refetch()} className="p-2 rounded-lg text-gray-500 hover:bg-gray-100 active:scale-95 transition-transform">
             <RefreshCw className={`w-4 h-4 ${isLoading ? "animate-spin" : ""}`} />
           </button>
+          <a href={`${BASE}/meters`} title="Показники лічильників" className="p-2 rounded-lg text-gray-500 hover:bg-gray-100">
+            <Gauge className="w-4 h-4" />
+          </a>
           <button onClick={togglePush} className="p-2 rounded-lg text-gray-500 hover:bg-gray-100 active:scale-95 transition-transform">
             {pushEnabled ? <Bell className="w-4 h-4 text-blue-600" /> : <BellOff className="w-4 h-4" />}
           </button>

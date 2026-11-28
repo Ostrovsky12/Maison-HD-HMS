@@ -133,6 +133,7 @@ import DeliveryPage from "@/pages/delivery";
 import RatesPage from "@/pages/rates";
 import TechPage from "@/pages/tech";
 import MyTasksPage from "@/pages/my-tasks";
+import MetersPage from "@/pages/meters";
 import { homeForRole, isPathAllowedForRole } from "@/lib/field-roles";
 import LegalPage from "@/pages/legal";
 import PublicInvoicePage from "@/pages/public-invoice";
@@ -365,6 +366,7 @@ function Router() {
       <Route path="/qr-menu/:orgSlug" component={QrMenuPage} />
       <Route path="/tech"><ProtectedRoute component={TechPage} /></Route>
       <Route path="/my-tasks"><ProtectedRoute component={MyTasksPage} /></Route>
+      <Route path="/meters"><ProtectedRoute component={MetersPage} /></Route>
       <Route path="/legal/:doc" component={LegalPage} />
       <Route path="/legal" component={LegalPage} />
 

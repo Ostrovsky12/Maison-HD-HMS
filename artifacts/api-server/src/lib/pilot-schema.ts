@@ -7,6 +7,7 @@ import { pool } from "@workspace/db";
 import { DOCUMENT_COUNTERS_SQL } from "./document-numbering.js";
 import { DOCUMENT_SETTINGS_SQL } from "./act-from-invoice.js";
 import { MAINTENANCE_SCHEDULE_STATEMENTS } from "./maintenance-schedule.js";
+import { UTILITY_METER_STATEMENTS } from "./utility-meters.js";
 
 export const INVOICE_ACT_STATEMENTS: string[] = [
   DOCUMENT_COUNTERS_SQL,
@@ -274,6 +275,7 @@ export const PILOT_SCHEMA_GROUPS: Record<string, string[]> = {
   operations: OPERATIONS_STATEMENTS,
   departments: DEPARTMENT_NOTIFY_STATEMENTS,
   maintenance_journal: MAINTENANCE_SCHEDULE_STATEMENTS,
+  utility_meters: UTILITY_METER_STATEMENTS,
 };
 
 export async function ensurePilotSchema(
