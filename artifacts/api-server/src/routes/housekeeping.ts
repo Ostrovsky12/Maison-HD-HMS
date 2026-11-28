@@ -3,8 +3,11 @@ import { db } from "@workspace/db";
 import { housekeepingTasksTable, unitsTable, usersTable, propertiesTable } from "@workspace/db/schema";
 import { eq, and, inArray, count, lt } from "drizzle-orm";
 import { requireAuth } from "../lib/auth.js";
+import { requireTenantOrSuperAdmin } from "../lib/tenant-scope.js";
 
 const router = Router();
+// Every housekeeping route is staff-only and tenant-scoped.
+router.use(requireAuth, requireTenantOrSuperAdmin);
 
 // ── Org-aware helpers ──────────────────────────────────────────────────────────
 
@@ -78,6 +81,9 @@ async function fetchTaskWithJoins(taskId: number) {
 
 router.get("/dashboard", requireAuth, async (req, res) => {
   const user = (req as any).user;
+  if (!user.organizationId && user.role !== "super_admin") {
+    return res.status(403).json({ error: "Forbidden" });
+  }
   let unitIds: number[] = [];
   if (user.organizationId) {
     unitIds = await getOrgUnitIds(user.organizationId);
@@ -88,7 +94,8 @@ router.get("/dashboard", requireAuth, async (req, res) => {
     return res.json({ totalTasks: 0, pendingTasks: 0, inProgressTasks: 0, completedTasks: 0, verifiedTasks: 0, cancelledTasks: 0, overdueCount: 0, staffAvailableCount: 0 });
   }
 
-  const baseCondition = unitIds.length > 0 ? inArray(housekeepingTasksTable.unitId, unitIds) : undefined;
+  // Only a super_admin without an organization reaches this point with no unit list.
+  const baseCondition = user.organizationId ? inArray(housekeepingTasksTable.unitId, unitIds) : undefined;
   const allTasks = await db.select({
     status: housekeepingTasksTable.status,
     dueDate: housekeepingTasksTable.dueDate,
@@ -203,7 +210,7 @@ router.post("/tasks", requireAuth, async (req, res) => {
 
 router.put("/tasks/:taskId", requireAuth, async (req, res) => {
   const user = (req as any).user;
-  const taskId = parseInt(req.params.taskId);
+  const taskId = parseInt(String(req.params.taskId));
 
   if (user.organizationId && !(await isTaskInOrg(taskId, user.organizationId))) {
     res.status(403).json({ error: "Forbidden", message: "Task not in your organization" });
@@ -231,7 +238,7 @@ router.put("/tasks/:taskId", requireAuth, async (req, res) => {
 
 router.post("/tasks/:taskId/start", requireAuth, async (req, res) => {
   const user = (req as any).user;
-  const taskId = parseInt(req.params.taskId);
+  const taskId = parseInt(String(req.params.taskId));
   if (user.organizationId && !(await isTaskInOrg(taskId, user.organizationId))) {
     res.status(403).json({ error: "Forbidden" }); return;
   }
@@ -244,7 +251,7 @@ router.post("/tasks/:taskId/start", requireAuth, async (req, res) => {
 
 router.post("/tasks/:taskId/complete", requireAuth, async (req, res) => {
   const user = (req as any).user;
-  const taskId = parseInt(req.params.taskId);
+  const taskId = parseInt(String(req.params.taskId));
   if (user.organizationId && !(await isTaskInOrg(taskId, user.organizationId))) {
     res.status(403).json({ error: "Forbidden" }); return;
   }
@@ -261,7 +268,7 @@ router.post("/tasks/:taskId/complete", requireAuth, async (req, res) => {
 
 router.post("/tasks/:taskId/verify", requireAuth, async (req, res) => {
   const user = (req as any).user;
-  const taskId = parseInt(req.params.taskId);
+  const taskId = parseInt(String(req.params.taskId));
   if (user.organizationId && !(await isTaskInOrg(taskId, user.organizationId))) {
     res.status(403).json({ error: "Forbidden" }); return;
   }
@@ -288,7 +295,7 @@ router.get("/unit-statuses", requireAuth, async (req, res) => {
     res.status(403).json({ error: "Forbidden" }); return;
   }
 
-  const conditions = propIds.length > 0 ? inArray(unitsTable.propertyId, propIds) : undefined;
+  const conditions = user.organizationId ? inArray(unitsTable.propertyId, propIds) : undefined;
   const units = await db.select({
     unitId: unitsTable.id,
     unitName: unitsTable.name,

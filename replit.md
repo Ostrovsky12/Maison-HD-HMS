@@ -51,7 +51,7 @@ The system is built as a pnpm monorepo using TypeScript, with a React and Vite f
 ## DOGODA Гостьовий гід (artifacts/dogoda-guide)
 Standalone premium mobile-first nature guide and walking map for DOGODA guests in Дзвінкове (Kyiv Oblast). Bilingual UA/EN.
 - **Frontend**: React + Vite at `/dogoda-guide/`, mobile-first, forest green (#3d6b4f) palette, ivory background
-- **Pages**: Home (`/`), Map (`/map`, Leaflet + CircleMarkers), Routes (`/routes`, `/routes/:id`), Locations (`/locations/:id`), Nature (`/nature`), Admin (`/admin`, password: `dogoda2026`)
+- **Pages**: Home (`/`), Map (`/map`, Leaflet + CircleMarkers), Routes (`/routes`, `/routes/:id`), Locations (`/locations/:id`), Nature (`/nature`), Admin (`/admin`, вхід обліковим записом Maison HD з роллю super_admin/owner/admin; запис контенту — super_admin або owner/admin організації з `GUIDE_ADMIN_ORG_ID`)
 - **Backend**: `/api/guide/*` routes in `artifacts/api-server/src/routes/guide.ts`, registered in `routes/index.ts`
 - **DB Tables**: `guide_categories`, `guide_locations`, `guide_routes`, `guide_route_points`
 - **Seeded**: 6 categories, 7 locations (Лісове джерело, Грибна галявина, Вікова сосна, etc.), 4 walking routes, 10 route points

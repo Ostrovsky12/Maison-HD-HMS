@@ -8,6 +8,7 @@ import {
 import { eq } from "drizzle-orm";
 import crypto from "crypto";
 import { requireAuth } from "../lib/auth.js";
+import { verifyLiqpaySignature, verifyFondySignature } from "../lib/payment-signatures.js";
 
 const router = Router();
 
@@ -59,14 +60,15 @@ async function activateSubscription(invoiceId: number) {
 
 router.post("/liqpay", async (req, res) => {
   try {
-    const { data, signature } = req.body;
-    const privateKey = process.env.LIQPAY_PRIVATE_KEY || "sandbox_private_key";
-    const expectedSignature = crypto
-      .createHash("sha1")
-      .update(privateKey + data + privateKey)
-      .digest("base64");
-
-    if (signature !== expectedSignature) {
+    const { data, signature } = req.body || {};
+    // No fallback key: an unconfigured server must reject callbacks, not accept
+    // signatures made with a publicly known sandbox key.
+    const privateKey = process.env.LIQPAY_PRIVATE_KEY || "";
+    if (!privateKey) {
+      console.error("LiqPay webhook rejected: LIQPAY_PRIVATE_KEY is not configured");
+      return res.status(503).json({ error: "Payment provider not configured" });
+    }
+    if (!verifyLiqpaySignature(privateKey, data, signature)) {
       console.warn("LiqPay invalid signature");
       return res.status(400).json({ error: "Invalid signature" });
     }
@@ -80,6 +82,8 @@ router.post("/liqpay", async (req, res) => {
       .where(eq(subscriptionPaymentsTable.externalPaymentId, order_id));
 
     if (!payment) return res.status(404).json({ error: "Payment not found" });
+    // Replayed callback for an already-settled payment must not extend the subscription again.
+    if (payment.status === "success") return res.json({ success: true, duplicate: true });
 
     const isSuccess = status === "success";
     await db
@@ -101,9 +105,37 @@ router.post("/liqpay", async (req, res) => {
   }
 });
 
+/** Extracts and verifies a Fondy callback (protocol 1.0 flat params, or 2.0 base64 `data`). */
+function parseFondyCallback(body: any, secretKey: string): Record<string, any> | null {
+  if (!body || typeof body !== "object") return null;
+  if (typeof body.data === "string" && typeof body.signature === "string") {
+    const expected = crypto.createHash("sha1").update(`${secretKey}|${body.data}`).digest("hex");
+    const given = body.signature.toLowerCase();
+    if (expected.length !== given.length || !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(given))) return null;
+    const decoded = JSON.parse(Buffer.from(body.data, "base64").toString());
+    return decoded?.order ?? decoded;
+  }
+  const params = body.response && typeof body.response === "object" ? body.response : body;
+  return verifyFondySignature(secretKey, params) ? params : null;
+}
+
 router.post("/fondy", async (req, res) => {
   try {
-    const response = req.body?.response || req.body;
+    const secretKey = process.env.FONDY_SECRET_KEY || "";
+    if (!secretKey) {
+      console.error("Fondy webhook rejected: FONDY_SECRET_KEY is not configured");
+      return res.status(503).json({ error: "Payment provider not configured" });
+    }
+    let response: Record<string, any> | null;
+    try {
+      response = parseFondyCallback(req.body, secretKey);
+    } catch {
+      response = null;
+    }
+    if (!response) {
+      console.warn("Fondy invalid signature");
+      return res.status(400).json({ error: "Invalid signature" });
+    }
     const { order_id, order_status } = response;
     const isSuccess = order_status === "approved";
 
@@ -113,6 +145,7 @@ router.post("/fondy", async (req, res) => {
       .where(eq(subscriptionPaymentsTable.externalPaymentId, order_id));
 
     if (!payment) return res.status(404).json({ error: "Payment not found" });
+    if (payment.status === "success") return res.json({ success: true, duplicate: true });
 
     await db
       .update(subscriptionPaymentsTable)
@@ -133,9 +166,23 @@ router.post("/fondy", async (req, res) => {
   }
 });
 
+/**
+ * Payment simulation is a sandbox-only helper. It used to let any logged-in
+ * user mark any payment as paid (free subscription for any tenant).
+ * Now: only when no real LiqPay key is configured, never in production unless
+ * ALLOW_PAYMENT_SIMULATION=true, and only for the caller's own organization.
+ */
+export function paymentSimulationAllowed(): boolean {
+  if (process.env.LIQPAY_PRIVATE_KEY) return false;
+  if (process.env.NODE_ENV === "production") return process.env.ALLOW_PAYMENT_SIMULATION === "true";
+  return true;
+}
+
 router.post("/simulate-payment", requireAuth, async (req, res) => {
   try {
-    const { orderId, success = true } = req.body;
+    if (!paymentSimulationAllowed()) return res.status(403).json({ error: "Payment simulation is disabled" });
+    const user = (req as any).user;
+    const { orderId, success = true } = req.body || {};
 
     const [payment] = await db
       .select()
@@ -143,6 +190,10 @@ router.post("/simulate-payment", requireAuth, async (req, res) => {
       .where(eq(subscriptionPaymentsTable.externalPaymentId, orderId));
 
     if (!payment) return res.status(404).json({ error: "Payment not found" });
+    if (user.role !== "super_admin" && payment.organizationId !== user.organizationId) {
+      return res.status(404).json({ error: "Payment not found" });
+    }
+    if (payment.status === "success") return res.json({ success: true, duplicate: true });
 
     await db
       .update(subscriptionPaymentsTable)

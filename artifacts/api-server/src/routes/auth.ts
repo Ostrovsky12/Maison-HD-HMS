@@ -123,39 +123,9 @@ router.post("/logout", requireAuth, (_req, res) => {
   res.json({ success: true, message: "Logged out" });
 });
 
-// ── Admin: upsert user (protected by SUPER_ADMIN_PASSWORD) ────────────────────
-router.post("/admin-upsert-user", async (req, res) => {
-  const pw = String(req.headers["x-admin-password"] || req.body?.adminPassword || "");
-  const expected = String(process.env["SUPER_ADMIN_PASSWORD"] || "");
-  // Constant-time comparison to prevent timing-based enumeration
-  const { timingSafeEqual } = await import("crypto");
-  const pwBuf = Buffer.from(pw.padEnd(Math.max(pw.length, expected.length)));
-  const exBuf = Buffer.from(expected.padEnd(Math.max(pw.length, expected.length)));
-  const valid = pw.length === expected.length && timingSafeEqual(pwBuf, exBuf);
-  if (!valid) {
-    res.status(401).json({ error: "Unauthorized" }); return;
-  }
-  const { email, password, role, organizationId, name } = req.body;
-  if (!email || !password) {
-    res.status(400).json({ error: "email and password required" }); return;
-  }
-  try {
-    const passwordHash = await hashPassword(password);
-    const [user] = await db.insert(usersTable).values({
-      email,
-      passwordHash,
-      name: name || email.split("@")[0],
-      role: role || "owner",
-      organizationId: organizationId || null,
-      isActive: true,
-    } as any).onConflictDoUpdate({
-      target: usersTable.email,
-      set: { passwordHash, role: role || "owner", organizationId: organizationId || null, isActive: true },
-    }).returning();
-    res.json({ ok: true, user: { id: user.id, email: user.email, role: user.role, organizationId: user.organizationId } });
-  } catch (e: any) {
-    res.status(500).json({ error: e.message });
-  }
-});
+// NOTE: POST /admin-upsert-user was removed. It created or overwrote any user
+// (including super_admin) behind a shared password, and accepted an empty
+// password when SUPER_ADMIN_PASSWORD was unset. Manage users through the
+// authenticated super-admin / users APIs instead.
 
 export default router;

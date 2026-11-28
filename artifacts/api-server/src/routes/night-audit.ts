@@ -1,15 +1,27 @@
 import { Router } from "express";
 import { db } from "@workspace/db";
-import { nightAuditsTable, auditLogsTable, bookingsTable, unitsTable, propertiesTable, usersTable } from "@workspace/db/schema";
+import { nightAuditsTable, bookingsTable } from "@workspace/db/schema";
 import { eq, and, gte, lte, inArray, desc } from "drizzle-orm";
 import { requireAuth } from "../lib/auth.js";
+import { resolveTenantScope, getOrgUnitIds } from "../lib/tenant-scope.js";
+import { getAuditLogs } from "../lib/audit.js";
 
 const router = Router();
 
+function clampLimit(raw: unknown, fallback: number, max = 200): number {
+  const n = parseInt(String(raw ?? ""), 10);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(n, max);
+}
+
 router.get("/night", requireAuth, async (req, res) => {
-  const limit = parseInt((req.query.limit as string) || "30");
+  const user = (req as any).user;
+  const limit = clampLimit(req.query.limit, 30);
+  const scope = resolveTenantScope(user);
+  if (scope.kind === "none") { res.status(403).json({ error: "Forbidden", message: "No organization" }); return; }
 
   const audits = await db.select().from(nightAuditsTable)
+    .where(scope.kind === "org" ? eq(nightAuditsTable.organizationId, scope.orgId) : undefined)
     .orderBy(desc(nightAuditsTable.auditDate))
     .limit(limit);
 
@@ -18,6 +30,10 @@ router.get("/night", requireAuth, async (req, res) => {
 
 router.post("/night", requireAuth, async (req, res) => {
   const user = (req as any).user;
+  const scope = resolveTenantScope(user);
+  // A night audit always belongs to exactly one organization.
+  if (scope.kind !== "org") { res.status(403).json({ error: "Forbidden", message: "Night audit requires an organization" }); return; }
+  const orgId = scope.orgId;
   const { auditDate } = req.body || {};
   const targetDate = auditDate || new Date().toISOString().split("T")[0];
 
@@ -34,17 +50,8 @@ router.post("/night", requireAuth, async (req, res) => {
   let accommodationRevenue = 0;
 
   try {
-    let propIds: number[] = [];
-    if (user.organizationId) {
-      const props = await db.select({ id: propertiesTable.id }).from(propertiesTable)
-        .where(eq(propertiesTable.organizationId, user.organizationId));
-      propIds = props.map(p => p.id);
-    }
-
-    const units = await db.select({ id: unitsTable.id }).from(unitsTable)
-      .where(propIds.length > 0 ? inArray(unitsTable.propertyId, propIds) : undefined);
-    totalUnits = units.length;
-    const unitIds = units.map(u => u.id);
+    const unitIds = await getOrgUnitIds(orgId);
+    totalUnits = unitIds.length;
 
     if (unitIds.length > 0) {
       const occupiedBookings = await db.select({
@@ -107,6 +114,7 @@ router.post("/night", requireAuth, async (req, res) => {
   const occupancyRate = totalUnits > 0 ? (occupiedUnits / totalUnits) * 100 : 0;
 
   const [audit] = await db.insert(nightAuditsTable).values({
+    organizationId: orgId,
     auditDate: targetDate,
     totalUnits,
     occupiedUnits,
@@ -120,7 +128,7 @@ router.post("/night", requireAuth, async (req, res) => {
     newBookings,
     cancellations,
     status: errors.length > 0 ? "failed" : "completed",
-    performedById: user.id,
+    performedById: user.userId ?? null,
     performedAt: new Date(),
     errors,
     warnings,
@@ -130,18 +138,23 @@ router.post("/night", requireAuth, async (req, res) => {
 });
 
 router.get("/logs", requireAuth, async (req, res) => {
+  const user = (req as any).user;
   const { entityType, entityId, limit } = req.query;
-  const maxLimit = parseInt((limit as string) || "50");
+  const scope = resolveTenantScope(user);
+  // Platform operators must name the organization explicitly.
+  const orgId = scope.kind === "org"
+    ? scope.orgId
+    : scope.kind === "all" ? parseInt(String(req.query.organizationId ?? ""), 10) : NaN;
+  if (!Number.isInteger(orgId) || orgId <= 0) {
+    res.status(scope.kind === "none" ? 403 : 400).json({ error: scope.kind === "none" ? "Forbidden" : "organizationId required" });
+    return;
+  }
 
-  const conditions: any[] = [];
-  if (entityType) conditions.push(eq(auditLogsTable.entityType, entityType as string));
-  if (entityId) conditions.push(eq(auditLogsTable.entityId, parseInt(entityId as string)));
-
-  const logs = await db.select().from(auditLogsTable)
-    .where(conditions.length > 0 ? and(...conditions) : undefined)
-    .orderBy(desc(auditLogsTable.createdAt))
-    .limit(maxLimit);
-
+  const { logs } = await getAuditLogs(orgId, {
+    resourceType: entityType ? String(entityType) : undefined,
+    resourceId: entityId ? String(entityId) : undefined,
+    limit: clampLimit(limit, 50),
+  });
   res.json(logs);
 });
 

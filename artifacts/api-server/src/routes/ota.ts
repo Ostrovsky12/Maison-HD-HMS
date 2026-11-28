@@ -1,8 +1,9 @@
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { otaChannelConfigsTable, otaUnitMappingsTable, otaWebhookLogsTable, unitsTable } from "@workspace/db";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, inArray } from "drizzle-orm";
 import { requireAuth } from "../lib/auth.js";
+import { getOrgUnitIds } from "../lib/tenant-scope.js";
 
 const router = Router();
 const getOrg = (req: any) => req.user?.organizationId;
@@ -16,13 +17,22 @@ const CHANNEL_META: Record<string, { label: string; color: string; logo: string 
   direct: { label: "Прямий канал", color: "bg-green-600", logo: "📲" },
 };
 
+/**
+ * Demo channels with fake API keys. Never written into real tenants: runs only
+ * when OTA_DEMO_SEED=true (demo/sales environments), and only uses the
+ * organization's own units.
+ */
 async function seedDemoOTA(orgId: number) {
+  if (!orgId || process.env.OTA_DEMO_SEED !== "true") return;
   const ex = await db.select({ id: otaChannelConfigsTable.id })
     .from(otaChannelConfigsTable).where(eq(otaChannelConfigsTable.organizationId, orgId)).limit(1);
   if (ex.length > 0) return;
 
-  const units = await db.select({ id: unitsTable.id, name: unitsTable.name })
-    .from(unitsTable).limit(10);
+  const orgUnitIds = await getOrgUnitIds(orgId);
+  const units = orgUnitIds.length > 0
+    ? await db.select({ id: unitsTable.id, name: unitsTable.name })
+        .from(unitsTable).where(inArray(unitsTable.id, orgUnitIds)).limit(10)
+    : [];
 
   const channels = await db.insert(otaChannelConfigsTable).values([
     {

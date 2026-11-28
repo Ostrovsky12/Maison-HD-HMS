@@ -31,7 +31,7 @@ export const avg = vi.fn(op("avg"));
 export const min = vi.fn(op("min"));
 export const max = vi.fn(op("max"));
 export const sql = Object.assign(
-  vi.fn((_strings: TemplateStringsArray, ..._values: any[]) => ({ op: "sql" })),
+  vi.fn((strings: TemplateStringsArray, ..._values: any[]) => ({ op: "sql", text: Array.isArray(strings) ? strings.join("?") : undefined })),
   { raw: vi.fn(() => ({ op: "sql.raw" })) },
 );
 export const placeholder = vi.fn((n: any) => ({ op: "placeholder", n }));

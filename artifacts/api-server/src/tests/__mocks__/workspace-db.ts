@@ -49,3 +49,7 @@ export default {};
 export const guestCommunicationLogTable = tableStub;
 
 export const guestSpecialOffersTable = tableStub;
+
+export const otaChannelConfigsTable = tableStub;
+export const otaUnitMappingsTable = tableStub;
+export const otaWebhookLogsTable = tableStub;
