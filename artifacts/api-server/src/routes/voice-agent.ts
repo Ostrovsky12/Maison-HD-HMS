@@ -8,6 +8,7 @@ import { callLogsTable, settingsTable } from "./telephony.js";
 import { eq } from "drizzle-orm";
 import twilio from "twilio";
 import fetch from "node-fetch";
+import { isValidTwilioRequest } from "../lib/twilio-signature.js";
 
 const router = Router();
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
@@ -45,17 +46,33 @@ class CallSession {
 }
 
 // 1. Endpoint для прийому вхідного дзвінка від Twilio
-router.post("/twilio/incoming", async (req, res) => {
+router.post("/twilio/incoming", async (req, res): Promise<any> => {
   const { CallSid, From, To } = req.body;
   const host = req.headers.host;
   const protocol = req.headers["x-forwarded-proto"] === "https" ? "wss" : "ws";
 
   console.log(`[Twilio] Incoming call ${CallSid} from ${From}`);
 
-  const [org] = await db.select().from(settingsTable).where(eq(settingsTable.mainNumber, To));
-  const orgId = org ? org.organizationId : 1;
+  if (!isValidTwilioRequest(req)) {
+    console.warn(`[Twilio] Rejected unsigned or invalid incoming webhook for ${CallSid}`);
+    return res.status(403).type("text/plain").send("Invalid Twilio signature");
+  }
 
-  activeCalls.set(CallSid, new CallSession(CallSid, From, orgId, org || {}));
+  // Never fall back to another tenant: the dialled number must belong to
+  // exactly one organization, otherwise the call is not handled by the AI.
+  const matches = typeof To === "string" && To.trim()
+    ? await db.select().from(settingsTable).where(eq(settingsTable.mainNumber, To.trim())).limit(2)
+    : [];
+  if (matches.length !== 1 || typeof CallSid !== "string" || !CallSid) {
+    console.warn(`[Twilio] No unique organization for dialled number; call ${CallSid} not handled`);
+    const reject = new twilio.twiml.VoiceResponse();
+    reject.say({ language: "uk-UA" }, "Вибачте, цей номер зараз недоступний.");
+    reject.hangup();
+    return res.type("text/xml").send(reject.toString());
+  }
+  const org = matches[0];
+
+  activeCalls.set(CallSid, new CallSession(CallSid, From, org.organizationId, org));
 
   const twiml = new twilio.twiml.VoiceResponse();
   const connect = twiml.connect();
