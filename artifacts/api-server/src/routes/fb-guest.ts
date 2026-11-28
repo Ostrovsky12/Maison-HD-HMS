@@ -12,6 +12,18 @@ import { isPosterManagedOrder } from "../lib/poster-order-bridge.js";
 import { canConfirmGuestItems, confirmGuestItems, GuestConfirmationError, hasUnconfirmedGuestItems } from "../lib/fb-guest-confirmation.js";
 import { ConfirmGuestOrderItemsBody } from "@workspace/api-zod";
 import { logger } from "../lib/logger.js";
+import { getOrgEntitlements } from "../lib/entitlements.js";
+
+/**
+ * Public QR endpoints carry no staff token, so requireModule() skips them.
+ * Check the venue's own modules here: a tenant without F&B must not accept
+ * guest orders or show a QR menu.
+ */
+async function venueHasFb(orgId: number): Promise<boolean> {
+  const { modules } = await getOrgEntitlements(orgId);
+  return modules.includes("fb");
+}
+const FB_DISABLED = { error: "module_disabled", message: "Онлайн-замовлення в цьому закладі недоступне" };
 import { sharedQrPaymentReadiness } from "../lib/fb-service-points.js";
 import { recordGuestLiqPayResult, GuestPaymentCallbackError } from "../lib/fb-liqpay-review.js";
 
@@ -242,6 +254,8 @@ router.get("/public/guest-menu", async (req, res) => {
       group_id = tableRows[0].group_id;
     }
 
+    if (!(await venueHasFb(orgId))) return res.status(403).json(FB_DISABLED);
+
     // Fetch group info if assigned (table-based only)
     let groupInfo: any = null;
     let groupClosed = false;
@@ -365,6 +379,8 @@ router.post("/public/guest-orders", orderLimiter, async (req, res) => {
     } else {
       return res.status(400).json({ error: "tableId or outletSlug required" });
     }
+
+    if (!(await venueHasFb(orgId!))) return res.status(403).json(FB_DISABLED);
 
     // Also resolve outletId if provided directly (without slug)
     if (outletId && !resolvedOutletId) resolvedOutletId = outletId;
