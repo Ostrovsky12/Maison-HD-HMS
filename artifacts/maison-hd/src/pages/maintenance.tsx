@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { useGetMe } from "@workspace/api-client-react";
 import {
   Wrench, AlertTriangle, Clock, CheckCircle2, XCircle, TrendingUp, Plus,
   Calendar, Building2, User, DollarSign, ChevronRight, RefreshCw, AlertCircle,
@@ -52,7 +53,13 @@ const FREQ_LABELS: Record<string, string> = {
   daily: "Щоденно", weekly: "Щотижня", biweekly: "Кожні 2 тижні",
   monthly: "Щомісяця", quarterly: "Раз на квартал",
   semiannual: "Раз на пів року", annual: "Раз на рік",
+  custom: "Кожні N днів",
 };
+function freqLabel(s: { frequency?: string; interval_days?: number | null }) {
+  if (s.interval_days) return `Кожні ${s.interval_days} дн.`;
+  return FREQ_LABELS[s.frequency ?? ""] ?? s.frequency ?? "";
+}
+const MANAGER_ROLES = ["super_admin", "owner", "manager"];
 
 function fmt(n: any) { return n ? Number(n).toLocaleString("uk-UA") : "0"; }
 function fmtDate(d: any) {
@@ -83,8 +90,10 @@ export default function MaintenancePage() {
   const [newSched, setNewSched] = useState({
     title: "", description: "", category: "other", frequency: "monthly",
     estimatedDurationMin: "", estimatedCost: "", vendorName: "", nextDueAt: "",
-    advanceNoticeDays: "3",
+    advanceNoticeDays: "3", intervalDays: "45",
   });
+  const { data: me } = useGetMe();
+  const canArchive = MANAGER_ROLES.includes(String((me as any)?.role ?? ""));
 
   const statsQ = useQuery({
     queryKey: ["maintenance-stats"],
@@ -149,7 +158,7 @@ export default function MaintenancePage() {
       qc.invalidateQueries({ queryKey: ["maintenance-stats"] });
       setTab("requests");
       setSelectedId(null);
-      toast({ title: "Заявку видалено" });
+      toast({ title: "Заявку переміщено в архів", description: "Історія залишається в техжурналі" });
     },
   });
 
@@ -169,7 +178,7 @@ export default function MaintenancePage() {
       qc.invalidateQueries({ queryKey: ["maintenance-stats"] });
       toast({ title: "Розклад ТО створено" });
       setShowNewSchedule(false);
-      setNewSched({ title: "", description: "", category: "other", frequency: "monthly", estimatedDurationMin: "", estimatedCost: "", vendorName: "", nextDueAt: "", advanceNoticeDays: "3" });
+      setNewSched({ title: "", description: "", category: "other", frequency: "monthly", estimatedDurationMin: "", estimatedCost: "", vendorName: "", nextDueAt: "", advanceNoticeDays: "3", intervalDays: "45" });
     },
   });
 
@@ -345,7 +354,10 @@ export default function MaintenancePage() {
                         {s.is_overdue && <span className="text-xs px-2 py-0.5 rounded-full bg-red-100 text-red-700">Прострочено!</span>}
                         {!s.is_overdue && s.due_soon && <span className="text-xs px-2 py-0.5 rounded-full bg-orange-100 text-orange-700">Скоро ТО</span>}
                       </div>
-                      <div className="text-xs text-gray-500 mt-0.5">{CATEGORY_LABELS[s.category]} · {FREQ_LABELS[s.frequency]}</div>
+                      <div className="text-xs text-gray-500 mt-0.5">{CATEGORY_LABELS[s.category]} · {freqLabel(s)}</div>
+                      {s.open_request_id && s.open_request_status && !["resolved", "cancelled"].includes(s.open_request_status) && (
+                        <div className="text-xs text-blue-700 mt-0.5">Заявку для техніка створено</div>
+                      )}
                     </div>
                     <Button variant="outline" size="sm" onClick={() => performSchedM.mutate(s.id)} className="text-xs shrink-0">
                       <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Виконано
@@ -577,11 +589,13 @@ export default function MaintenancePage() {
                   </div>
                 )}
 
-                <Button variant="destructive" size="sm" className="w-full" onClick={() => {
-                  if (window.confirm("Видалити заявку?")) deleteReqM.mutate(detail.id);
-                }}>
-                  <XCircle className="w-4 h-4 mr-1" /> Видалити заявку
-                </Button>
+                {canArchive && (
+                  <Button variant="outline" size="sm" className="w-full" onClick={() => {
+                    if (window.confirm("Перемістити заявку в архів? Історія залишиться в техжурналі.")) deleteReqM.mutate(detail.id);
+                  }}>
+                    <XCircle className="w-4 h-4 mr-1" /> В архів
+                  </Button>
+                )}
               </div>
             </div>
           </div>
@@ -707,6 +721,13 @@ export default function MaintenancePage() {
                     {Object.entries(FREQ_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                   </select>
                 </div>
+                {newSched.frequency === "custom" && (
+                  <div>
+                    <label className="text-xs text-gray-500 mb-1 block">Інтервал, днів</label>
+                    <Input type="number" min={1} max={3650} value={newSched.intervalDays} onChange={e => setNewSched(f => ({ ...f, intervalDays: e.target.value }))} placeholder="45" />
+                    <p className="text-[11px] text-gray-400 mt-1">Напр. фільтри кожні 1,5 місяця = 45 днів</p>
+                  </div>
+                )}
                 <div>
                   <label className="text-xs text-gray-500 mb-1 block">Час виконання (хв)</label>
                   <Input type="number" value={newSched.estimatedDurationMin} onChange={e => setNewSched(f => ({ ...f, estimatedDurationMin: e.target.value }))} placeholder="120" />
@@ -734,7 +755,9 @@ export default function MaintenancePage() {
                   estimatedDurationMin: newSched.estimatedDurationMin ? parseInt(newSched.estimatedDurationMin) : undefined,
                   estimatedCost: newSched.estimatedCost ? parseFloat(newSched.estimatedCost) : undefined,
                   advanceNoticeDays: parseInt(newSched.advanceNoticeDays),
-                })} disabled={!newSched.title || createSchedM.isPending}>
+                  intervalDays: newSched.frequency === "custom" ? parseInt(newSched.intervalDays) : undefined,
+                  nextDueAt: newSched.nextDueAt ? new Date(newSched.nextDueAt).toISOString() : undefined,
+                })} disabled={!newSched.title || (newSched.frequency === "custom" && !(parseInt(newSched.intervalDays) > 0)) || createSchedM.isPending}>
                   {createSchedM.isPending && <span className="mr-1 inline-block w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />}
                   Створити розклад
                 </Button>

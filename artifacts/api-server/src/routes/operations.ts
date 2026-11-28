@@ -3,6 +3,7 @@ import { db } from "@workspace/db";
 import { requireAuth } from "../lib/auth.js";
 import { onCleaningDone, onRepairDone, notifyDepartment, notifyUsers, syncUnitOutOfOrder, fireAndLog } from "../lib/department-notify.js";
 import { logger } from "../lib/logger.js";
+import { closeScheduleCycle } from "../lib/maintenance-schedule.js";
 
 const router = Router();
 
@@ -357,7 +358,7 @@ router.get("/maintenance", requireAuth, async (req: any, res) => {
     const { status, category, priority, property_id, assigned_to } = req.query;
     const client = DB();
 
-    const conditions = [`mr.organization_id = $1`];
+    const conditions = [`mr.organization_id = $1`, `mr.archived_at IS NULL`];
     const params: any[] = [orgId];
     let pIdx = 2;
 
@@ -522,6 +523,9 @@ router.patch("/maintenance/:id", requireAuth, async (req: any, res) => {
         VALUES ($1,$2,'status_change',$3::maintenance_status,$4::maintenance_status,$5)
       `, [Number(id), userId, oldStatus ?? null, updates.status, updates.log_note ?? `Статус: ${updates.status}`]);
       fireAndLog(onRepairDone(client, orgId, Number(id), userId), logger, "repair status notification");
+      if (updates.status === "resolved" || updates.status === "cancelled") {
+        await closeScheduleCycle(client, orgId, Number(id));
+      }
     }
     res.json({ success: true });
   } catch (e: any) {

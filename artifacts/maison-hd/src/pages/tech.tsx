@@ -213,6 +213,23 @@ export default function TechPage() {
     },
   });
 
+  const schedulesQ = useQuery({
+    queryKey: ["tech-schedules"],
+    queryFn: () => apiFetch("/api/maintenance/schedules/list"),
+    refetchInterval: 5 * 60_000,
+  });
+  const upcoming = ((schedulesQ.data?.schedules ?? []) as any[])
+    .filter((s) => s.is_active !== false && s.next_due_at && new Date(s.next_due_at).getTime() <= Date.now() + 14 * 86400_000)
+    .slice(0, 6);
+  const performM = useMutation({
+    mutationFn: (id: number) => apiFetch(`/api/maintenance/schedules/${id}/perform`, { method: "POST", body: JSON.stringify({}) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["tech-schedules"] });
+      qc.invalidateQueries({ queryKey: ["tech-requests"] });
+      toast({ title: "Планове ТО виконано ✓", description: "Наступну дату перераховано" });
+    },
+  });
+
   const requests = data?.requests ?? [];
   const myCount = requests.filter((r: any) => r.assigned_to_user_id === me?.id).length;
 
@@ -310,6 +327,33 @@ export default function TechPage() {
 
       {/* List */}
       <div className="flex-1 px-4 py-4 space-y-3 overflow-y-auto">
+        {upcoming.length > 0 && (
+          <div className="bg-white rounded-xl border p-3">
+            <div className="text-sm font-semibold text-gray-900 mb-2">🗓 Планове ТО (найближчі 14 днів)</div>
+            <div className="space-y-2">
+              {upcoming.map((s) => {
+                const overdue = new Date(s.next_due_at).getTime() < Date.now();
+                return (
+                  <div key={s.id} className="flex items-center justify-between gap-2 text-sm">
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">{s.title}</div>
+                      <div className={`text-xs ${overdue ? "text-red-600" : "text-gray-500"}`}>
+                        {overdue ? "Прострочено · " : "До "}
+                        {new Date(s.next_due_at).toLocaleDateString("uk-UA", { day: "numeric", month: "short" })}
+                        {s.interval_days ? ` · кожні ${s.interval_days} дн.` : ""}
+                        {s.unit_name ? ` · ${s.unit_name}` : s.property_name ? ` · ${s.property_name}` : ""}
+                      </div>
+                    </div>
+                    <Button size="sm" variant="outline" className="shrink-0 text-xs" disabled={performM.isPending}
+                      onClick={() => { if (window.confirm(`Позначити «${s.title}» виконаним?`)) performM.mutate(s.id); }}>
+                      Виконано
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {isLoading && (
           <div className="text-center py-12 text-gray-400">
             <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2" />
