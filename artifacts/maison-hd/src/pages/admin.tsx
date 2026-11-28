@@ -34,6 +34,16 @@ const PLAN_META: Record<string, { label: string; color: string; bg: string; bord
   basic:      { label: "Basic",      color: "text-gray-700",   bg: "bg-gray-100",   border: "border-gray-300",   price: 990 },
   pro:        { label: "Pro",        color: "text-violet-700", bg: "bg-violet-100", border: "border-violet-300", price: 2490 },
   enterprise: { label: "Enterprise", color: "text-amber-700",  bg: "bg-amber-100",  border: "border-amber-300",  price: 4990 },
+  // Restaurant / café only (no hotel PMS). Price is not set yet: shown without a price.
+  pos:        { label: "POS (ресторан)", color: "text-rose-700", bg: "bg-rose-100", border: "border-rose-300", price: 0 },
+};
+
+/** Settings toggles (not paid modules). Still stored as flags in enabled_modules. */
+const SETTINGS_FLAG_KEYS = ["liqpay", "telegram", "binotel", "legal_entities", "discounts", "services", "guest_card", "invoice_templates"];
+
+const CATALOG_GROUP_LABELS: Record<string, string> = {
+  core: "Ядро", operations: "Операції", analytics: "Аналітика та фінанси", sales: "Продажі та канали",
+  comms: "Комунікації", hospitality: "Гостинність та F&B", advanced: "Розширені",
 };
 
 const STATUS_META: Record<string, { label: string; color: string; bg: string; icon: any }> = {
@@ -541,7 +551,11 @@ function TenantDetailModal({ tenant, onClose, onSaved }: { tenant: any; onClose:
   const [creatingInvoice, setCreatingInvoice] = useState(false);
   const [form, setForm] = useState({ plan: tenant.plan, subscriptionStatus: tenant.subscription_status, isActive: tenant.is_active });
   const [note, setNote] = useState("");
+  // Paid modules (server catalog) and settings toggles are edited separately.
   const [modules, setModules] = useState<Record<string, boolean>>({});
+  const [settingsFlags, setSettingsFlags] = useState<Record<string, boolean>>({});
+  const [catalog, setCatalog] = useState<{ key: string; label: string; group: string; parent?: string; requires?: string[]; enhances?: string[]; apiEnforced: boolean }[]>([]);
+  const [planModules, setPlanModules] = useState<Record<string, string[]>>({});
   const { toast } = useToast();
 
   const impersonate = async () => {
@@ -583,12 +597,14 @@ function TenantDetailModal({ tenant, onClose, onSaved }: { tenant: any; onClose:
       .then(r => r.json())
       .then(d => {
         setDetail(d);
-        if (d.org?.enabled_modules && typeof d.org.enabled_modules === "object") {
-          setModules(d.org.enabled_modules as Record<string, boolean>);
-        } else {
-          const defaults = MODULE_LIST.reduce((acc, m) => ({ ...acc, [m.key]: true }), {} as Record<string, boolean>);
-          setModules(defaults);
-        }
+        const cat = Array.isArray(d.moduleCatalog) ? d.moduleCatalog : [];
+        setCatalog(cat);
+        setPlanModules(Object.fromEntries((d.plans || []).map((p: any) => [p.key, p.modules])));
+        const active: string[] = d.entitlements?.modules || [];
+        setModules(Object.fromEntries(cat.map((m: any) => [m.key, active.includes(m.key)])));
+        const legacy = d.org?.enabled_modules && typeof d.org.enabled_modules === "object" && !Array.isArray(d.org.enabled_modules)
+          ? d.org.enabled_modules as Record<string, unknown> : {};
+        setSettingsFlags(Object.fromEntries(SETTINGS_FLAG_KEYS.map(k => [k, legacy[k] !== false])));
       })
       .finally(() => setLoading(false));
   }, [tenant.id]);
@@ -598,9 +614,21 @@ function TenantDetailModal({ tenant, onClose, onSaved }: { tenant: any; onClose:
     try {
       const r = await apiFetch(`/super-admin/tenants/${tenant.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ ...form, enabledModules: modules, note }),
+        body: JSON.stringify({
+          ...form,
+          modules: Object.entries(modules).filter(([, on]) => on).map(([k]) => k),
+          settingsFlags,
+          note,
+        }),
       });
-      if (r.ok) { toast({ title: "✅ Збережено!" }); onSaved(); }
+      if (r.ok) {
+        const d = await r.json().catch(() => ({}));
+        const warn = Array.isArray(d.dependencyWarnings) && d.dependencyWarnings.length > 0
+          ? `Не активні через залежності: ${d.dependencyWarnings.map((w: any) => `${w.module} (потрібен ${w.missing.join(", ")})`).join("; ")}`
+          : undefined;
+        toast({ title: "✅ Збережено!", description: warn });
+        onSaved();
+      }
       else { const e = await r.json(); toast({ title: "Помилка", description: e.error, variant: "destructive" }); }
     } finally { setSaving(false); }
   };
@@ -645,13 +673,17 @@ function TenantDetailModal({ tenant, onClose, onSaved }: { tenant: any; onClose:
                 <p className="font-semibold text-sm text-gray-700">Підписка</p>
                 <div className="space-y-2">
                   <Label className="text-xs">Тарифний план</Label>
-                  <Select value={form.plan} onValueChange={v => setForm(f => ({ ...f, plan: v }))}>
+                  <Select value={form.plan} onValueChange={v => {
+                    setForm(f => ({ ...f, plan: v }));
+                    const pm = planModules[v];
+                    if (pm) setModules(Object.fromEntries(catalog.map(m => [m.key, pm.includes(m.key)])));
+                  }}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {Object.entries(PLAN_META).map(([k, v]) => (
                         <SelectItem key={k} value={k}>
                           <span className={v.color}>{v.label}</span>
-                          <span className="text-gray-400 ml-2 text-xs">{fmtMoney(v.price)}/міс</span>
+                          {v.price > 0 && <span className="text-gray-400 ml-2 text-xs">{fmtMoney(v.price)}/міс</span>}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -725,38 +757,72 @@ function TenantDetailModal({ tenant, onClose, onSaved }: { tenant: any; onClose:
               </div>
             )}
 
-            {/* Enabled Modules */}
+            {/* Modules: plan package + add-ons − disabled (server: lib/entitlements.ts) */}
             <div className="p-4 border rounded-xl space-y-4">
               <div className="flex items-center justify-between">
-                <p className="font-semibold text-sm text-gray-700">Доступні модулі</p>
+                <div>
+                  <p className="font-semibold text-sm text-gray-700">Модулі</p>
+                  <p className="text-[10px] text-gray-400">Зміна тарифу скидає вибір до пакета тарифу. «докупка» = понад тариф.</p>
+                </div>
                 <div className="flex gap-1.5">
-                  <button onClick={() => setModules(MODULE_LIST.reduce((a, m) => ({ ...a, [m.key]: true }), {} as Record<string, boolean>))} className="text-[10px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-600 hover:bg-indigo-100">Всі</button>
-                  <button onClick={() => setModules(MODULE_LIST.reduce((a, m) => ({ ...a, [m.key]: false }), {} as Record<string, boolean>))} className="text-[10px] px-2 py-0.5 rounded bg-gray-100 text-gray-500 hover:bg-gray-200">Жодного</button>
+                  <button onClick={() => setModules(Object.fromEntries(catalog.map(m => [m.key, (planModules[form.plan] || []).includes(m.key)])))} className="text-[10px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-600 hover:bg-indigo-100">Як у тарифі</button>
+                  <button onClick={() => setModules(Object.fromEntries(catalog.map(m => [m.key, true])))} className="text-[10px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-600 hover:bg-indigo-100">Всі</button>
+                  <button onClick={() => setModules(Object.fromEntries(catalog.map(m => [m.key, false])))} className="text-[10px] px-2 py-0.5 rounded bg-gray-100 text-gray-500 hover:bg-gray-200">Жодного</button>
                 </div>
               </div>
-              {(["core", "settings", "operations", "analytics", "comms", "advanced"] as const).map(group => {
-                const groupLabels: Record<string, string> = { core: "Ядро", settings: "Налаштування", operations: "Операції", analytics: "Аналітика", comms: "Комунікації", advanced: "Розширені" };
-                const groupItems = MODULE_LIST.filter(m => m.group === group);
-                const planColors: Record<string, string> = { basic: "text-emerald-600 bg-emerald-50", pro: "text-indigo-600 bg-indigo-50", enterprise: "text-violet-600 bg-violet-50" };
+              {Object.keys(CATALOG_GROUP_LABELS).map(group => {
+                const groupItems = catalog.filter(m => m.group === group);
+                if (groupItems.length === 0) return null;
+                const inPlan = planModules[form.plan] || [];
                 return (
                   <div key={group}>
-                    <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1.5">{groupLabels[group]}</p>
+                    <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1.5">{CATALOG_GROUP_LABELS[group]}</p>
                     <div className="grid grid-cols-2 gap-1.5">
-                      {groupItems.map(m => (
-                        <button
-                          key={m.key}
-                          onClick={() => setModules(prev => ({ ...prev, [m.key]: !prev[m.key] }))}
-                          className={`flex items-center gap-2 p-2 rounded-lg border text-left transition-colors ${modules[m.key] ? "border-indigo-200 bg-indigo-50 text-indigo-700" : "border-gray-200 bg-gray-50 text-gray-400"}`}
-                        >
-                          <span className="shrink-0">{m.icon}</span>
-                          <span className="text-xs flex-1 truncate">{m.label}</span>
-                          <span className={`text-[9px] font-semibold px-1 rounded shrink-0 ${planColors[m.plan]}`}>{m.plan}</span>
-                        </button>
-                      ))}
+                      {groupItems.map(m => {
+                        const on = !!modules[m.key];
+                        // Hard dependencies (same rule as the API): parent + requires.
+                        const deps = [...(m.parent ? [m.parent] : []), ...(m.requires || [])];
+                        const missing = deps.filter(d => !modules[d]);
+                        const parentOff = missing.length > 0;
+                        const label = (k: string) => catalog.find(c => c.key === k)?.label.split(":")[0] || k;
+                        const tag = on && parentOff
+                          ? `потрібен ${missing.map(label).join(", ")}`
+                          : inPlan.includes(m.key) ? (on ? "у тарифі" : "вимкнено") : (on ? "докупка" : "");
+                        return (
+                          <button
+                            key={m.key}
+                            onClick={() => setModules(prev => ({ ...prev, [m.key]: !prev[m.key] }))}
+                            title={[
+                              m.apiEnforced ? "Перевіряється на рівні API" : "Поки що лише приховується в меню",
+                              deps.length ? `Залежить від: ${deps.map(label).join(", ")}` : "",
+                              m.enhances?.length ? `Працює краще з: ${m.enhances.map(label).join(", ")}` : "",
+                            ].filter(Boolean).join("\n")}
+                            className={`flex items-center gap-2 p-2 rounded-lg border text-left transition-colors ${on && !parentOff ? "border-indigo-200 bg-indigo-50 text-indigo-700" : "border-gray-200 bg-gray-50 text-gray-400"}`}
+                          >
+                            <span className="text-xs flex-1 truncate">{m.label}</span>
+                            {tag && <span className="text-[9px] font-semibold px-1 rounded shrink-0 text-gray-500 bg-white">{tag}</span>}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 );
               })}
+              <div>
+                <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1.5">Налаштування (не модулі)</p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {MODULE_LIST.filter(m => SETTINGS_FLAG_KEYS.includes(m.key)).map(m => (
+                    <button
+                      key={m.key}
+                      onClick={() => setSettingsFlags(prev => ({ ...prev, [m.key]: !prev[m.key] }))}
+                      className={`flex items-center gap-2 p-2 rounded-lg border text-left transition-colors ${settingsFlags[m.key] ? "border-indigo-200 bg-indigo-50 text-indigo-700" : "border-gray-200 bg-gray-50 text-gray-400"}`}
+                    >
+                      <span className="shrink-0">{m.icon}</span>
+                      <span className="text-xs flex-1 truncate">{m.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {/* Admin Note */}
@@ -879,6 +945,7 @@ function CreateTenantModal({ onClose, onSaved }: { onClose: () => void; onSaved:
                     <SelectItem value="basic">Basic — ₴990/міс</SelectItem>
                     <SelectItem value="pro">Pro — ₴2490/міс</SelectItem>
                     <SelectItem value="enterprise">Enterprise — ₴4990/міс</SelectItem>
+                    <SelectItem value="pos">POS — тільки ресторан (без PMS)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>

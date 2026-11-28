@@ -43,29 +43,29 @@ const NAV: NavSection[] = [
     items: [
       { name: "Головна",        path: "/dashboard",  icon: LayoutDashboard, roles: null },
       { name: "Staff Console",  path: "/console",    icon: Activity,        roles: null },
-      { name: "Command Center", path: "/hq",         icon: Zap,             roles: ["super_admin", "owner", "manager"] },
+      { name: "Command Center", path: "/hq",         icon: Zap,             roles: ["super_admin", "owner", "manager"], moduleKey: "hq" },
     ],
   },
   {
     label: "Резервації",
     items: [
-      { name: "Бронювання",  path: "/bookings",    icon: CalendarDays, roles: null },
-      { name: "Шахматка",    path: "/chess",        icon: Grid3X3,      roles: null },
-      { name: "Тарифи",           path: "/rates",            icon: Tag,           roles: ["super_admin","owner","manager","reception"] },
-      { name: "Ціновий календар", path: "/pricing-calendar", icon: CalendarRange, roles: ["super_admin","owner","manager"] },
-      { name: "Номери",      path: "/units",        icon: KeyRound,     roles: null },
+      { name: "Бронювання",  path: "/bookings",    icon: CalendarDays, roles: null, moduleKey: "pms" },
+      { name: "Шахматка",    path: "/chess",        icon: Grid3X3,      roles: null, moduleKey: "pms" },
+      { name: "Тарифи",           path: "/rates",            icon: Tag,           roles: ["super_admin","owner","manager","reception"], moduleKey: "pms" },
+      { name: "Ціновий календар", path: "/pricing-calendar", icon: CalendarRange, roles: ["super_admin","owner","manager"], moduleKey: "pms" },
+      { name: "Номери",      path: "/units",        icon: KeyRound,     roles: null, moduleKey: "pms" },
       { name: "Гості",       path: "/guests",       icon: Users,        roles: null },
-      { name: "Онлайн-бронювання", path: "/booking-studio", icon: Globe,        roles: ["super_admin","owner","manager"] },
+      { name: "Онлайн-бронювання", path: "/booking-studio", icon: Globe,        roles: ["super_admin","owner","manager"], moduleKey: "booking_engine" },
     ],
   },
   {
     label: "Операції",
     items: [
-      { name: "Прибирання",     path: "/housekeeping", icon: Sparkles, roles: null },
-      { name: "Тех. служба",    path: "/maintenance",  icon: Wrench,   roles: null },
-      { name: "Вигляд техніка", path: "/tech",         icon: Hammer,   roles: null },
+      { name: "Прибирання",     path: "/housekeeping", icon: Sparkles, roles: null, moduleKey: "pms" },
+      { name: "Тех. служба",    path: "/maintenance",  icon: Wrench,   roles: null, moduleKey: "maintenance" },
+      { name: "Вигляд техніка", path: "/tech",         icon: Hammer,   roles: null, moduleKey: "maintenance" },
       { name: "Активності",     path: "/activities",   icon: Bike,     roles: null },
-      { name: "Проживання",     path: "/accommodation",icon: BedDouble,roles: null },
+      { name: "Проживання",     path: "/accommodation",icon: BedDouble,roles: null, moduleKey: "pms" },
       { name: "Внутрішні операції", path: "/operations",   icon: Layers,       roles: null },
       { name: "Розклад персоналу", path: "/staff-schedule", icon: CalendarDays, roles: ["super_admin","owner","manager"] },
     ],
@@ -73,20 +73,20 @@ const NAV: NavSection[] = [
   {
     label: "Дохід",
     items: [
-      { name: "Revenue Mgmt",      path: "/revenue",           icon: TrendingUp, roles: ["super_admin", "owner", "manager"] },
-      { name: "Rate Intelligence", path: "/rate-intelligence",  icon: Activity,   roles: ["super_admin", "owner", "manager"] },
-      { name: "OTA Канали",    path: "/ota",     icon: Globe,      roles: ["super_admin", "owner", "manager"] },
-      { name: "Оренда",        path: "/rentals", icon: Building2,  roles: ["super_admin", "owner", "manager"] },
+      { name: "Revenue Mgmt",      path: "/revenue",           icon: TrendingUp, roles: ["super_admin", "owner", "manager"], moduleKey: "revenue" },
+      { name: "Rate Intelligence", path: "/rate-intelligence",  icon: Activity,   roles: ["super_admin", "owner", "manager"], moduleKey: "revenue" },
+      { name: "OTA Канали",    path: "/ota",     icon: Globe,      roles: ["super_admin", "owner", "manager"], moduleKey: "ota" },
+      { name: "Оренда",        path: "/rentals", icon: Building2,  roles: ["super_admin", "owner", "manager"], moduleKey: "rentals" },
     ],
   },
   {
     label: "Гостьовий досвід",
     items: [
-      { name: "Inbox",           path: "/inbox",            icon: MessageSquare, roles: null },
-      { name: "Guest Experience",path: "/guest-experience", icon: Heart,         roles: ["super_admin", "owner", "manager", "reception"] },
+      { name: "Inbox",           path: "/inbox",            icon: MessageSquare, roles: null, moduleKey: "inbox" },
+      { name: "Guest Experience",path: "/guest-experience", icon: Heart,         roles: ["super_admin", "owner", "manager", "reception"], moduleKey: "guest_portal" },
       { name: "Digital Key",     path: "/digital-keys",     icon: Smartphone,    roles: null },
       { name: "Telephony AI",    path: "/telephony",        icon: Phone,         roles: null },
-      { name: "Hotel TV",        path: "/hotel-tv",         icon: Monitor,       roles: ["super_admin", "owner", "manager"] },
+      { name: "Hotel TV",        path: "/hotel-tv",         icon: Monitor,       roles: ["super_admin", "owner", "manager"], moduleKey: "hotel_tv" },
     ],
   },
   {
@@ -105,7 +105,7 @@ const NAV: NavSection[] = [
       { name: "F&B Каса (POS)",   path: "/fb-pos",       icon: Coins,           roles: null,                                   moduleKey: "fb_pos" },
       { name: "Доставка",         path: "/delivery",     icon: Truck,           roles: null,                                   moduleKey: "fb_pos" },
       { name: "QR-замовлення",    path: "/qr-ordering",  icon: QrCode,          roles: null,                                   moduleKey: "fb" },
-      { name: "Мінібар",          path: "/minibar",      icon: Wine,            roles: null,                                   moduleKey: "fb" },
+      { name: "Мінібар",          path: "/minibar",      icon: Wine,            roles: null,                                   moduleKey: "fb,pms" },
     ],
   },
   {
@@ -183,7 +183,7 @@ const NAV: NavSection[] = [
       { name: "Бухгалтерія",       path: "/accounting",        icon: Landmark,        roles: ["super_admin", "owner", "manager"], moduleKey: "accounting" },
       { name: "Облік ПРРО",        path: "/accounting/prro",   icon: Printer,         roles: ["super_admin", "owner", "admin", "manager", "accountant"], moduleKey: "accounting" },
       { name: "Нічний аудит",      path: "/night-audit",       icon: Moon,            roles: ["super_admin", "owner", "manager"], moduleKey: "night_audit" },
-      { name: "Продажі & CRM",     path: "/sales",             icon: Target,          roles: ["super_admin", "owner", "manager", "reception"] },
+      { name: "Продажі & CRM",     path: "/sales",             icon: Target,          roles: ["super_admin", "owner", "manager", "reception"], moduleKey: "sales" },
       { name: "Migration Center",  path: "/migration-center",  icon: ArrowRightLeft,  roles: ["super_admin", "owner", "manager"], badge: "NEW" },
     ],
   },
@@ -610,23 +610,16 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
   // Fetch org modules — only for non-super_admin (super_admin sees everything)
   const { data: orgData } = useGetMyOrganization();
-  // enabled_modules — same rules as the API (api-server/src/lib/entitlements.ts):
-  //   null/undefined → all allowed; array → whitelist;
-  //   object → module is off only when explicitly `false` (posterConfig etc. ignored).
-  const enabledModules: unknown = isSuperAdmin
-    ? null
-    : ((orgData as any)?.enabledModules ?? (orgData as any)?.enabled_modules ?? null);
-
-  const MODULE_PARENT: Record<string, string> = { fb_pos: "fb", fb_warehouse: "fb", fb_analytics: "fb" };
+  // The API computes the effective module list (plan + add-ons − disabled,
+  // api-server/src/lib/entitlements.ts) and returns it as `modules`.
+  // The sidebar only displays it. Without the field (older API) → no restriction.
+  const serverModules: unknown = (orgData as any)?.modules;
   const isModuleEnabled = (moduleKey?: string): boolean => {
     if (!moduleKey) return true;                         // no gate → always visible
     if (isSuperAdmin) return true;                       // super_admin sees everything
-    const parent = MODULE_PARENT[moduleKey];
-    if (parent && !isModuleEnabled(parent)) return false;
-    if (!enabledModules) return true;
-    if (Array.isArray(enabledModules)) return enabledModules.includes(moduleKey);
-    if (typeof enabledModules === "object") return (enabledModules as Record<string, unknown>)[moduleKey] !== false;
-    return true;
+    if (!Array.isArray(serverModules)) return true;
+    // "fb,pms" = every listed module is required (e.g. minibar is charged to a room).
+    return moduleKey.split(",").every(k => serverModules.includes(k.trim()));
   };
 
   const SidebarContent = () => (

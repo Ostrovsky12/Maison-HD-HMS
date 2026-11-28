@@ -3,6 +3,7 @@ import { db } from "@workspace/db";
 import { bookingsTable, unitsTable, propertiesTable, paymentsTable, guestsTable, kpiHistoryTable, forecastsTable } from "@workspace/db/schema";
 import { eq, and, gte, lte, inArray, count, sum, sql, desc, asc } from "drizzle-orm";
 import { requireAuth } from "../lib/auth.js";
+import { requireModule } from "../lib/entitlements.js";
 import { resolveTenantScope, visiblePropertyIds, visibleUnitIds, unitIdsForProperties, scopeCondition, getOrgUnitIds } from "../lib/tenant-scope.js";
 
 /** KPI snapshots and forecasts are per-organization; returns null (and responds 403) when the caller has none. */
@@ -16,6 +17,10 @@ function requireOrgId(req: any, res: any): number | null {
 }
 
 const router = Router();
+// The main dashboard (/dashboard) is part of every plan; the rest of the
+// analytics section is the "analytics" module.
+const analyticsModule = requireModule("analytics");
+router.use((req, res, next) => (req.path === "/dashboard" ? next() : analyticsModule(req, res, next)));
 
 router.get("/dashboard", requireAuth, async (req, res) => {
   const user = (req as any).user;

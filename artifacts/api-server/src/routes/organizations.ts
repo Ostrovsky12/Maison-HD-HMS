@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { getOrgEntitlements, isKnownModule, invalidateEntitlements } from "../lib/entitlements.js";
 import { db } from "@workspace/db";
 import { organizationsTable, organizationMembersTable, usersTable, propertiesTable } from "@workspace/db/schema";
 import { eq, and, sql } from "drizzle-orm";
@@ -10,6 +11,7 @@ const PLAN_LIMITS: Record<string, { maxUnits: number; maxUsers: number }> = {
   basic: { maxUnits: 30, maxUsers: 5 },
   pro: { maxUnits: 100, maxUsers: 20 },
   enterprise: { maxUnits: 9999, maxUsers: 9999 },
+  pos: { maxUnits: 0, maxUsers: 20 },
 };
 
 const ROLE_LABEL: Record<string, string> = {
@@ -75,7 +77,11 @@ router.post("/", requireAuth, requireRole("super_admin"), async (req, res) => {
     return;
   }
 
-  const limits = PLAN_LIMITS[plan] || PLAN_LIMITS.basic;
+  if (!PLAN_LIMITS[plan]) {
+    res.status(400).json({ error: "Bad Request", message: `Невідомий тариф: ${plan}` });
+    return;
+  }
+  const limits = PLAN_LIMITS[plan];
   const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000);
 
   const [org] = await db.insert(organizationsTable).values({
@@ -89,7 +95,10 @@ router.post("/", requireAuth, requireRole("super_admin"), async (req, res) => {
     maxUsers: limits.maxUsers,
     subscriptionStatus: "trial",
     trialEndsAt,
-  }).returning();
+    // New tenants get exactly their plan's modules (+ optional add-ons).
+    moduleAddons: Array.isArray(req.body.moduleAddons) ? req.body.moduleAddons.filter(isKnownModule) : [],
+    modulesConfigured: true,
+  } as any).returning();
 
   const passwordHash = await hashPassword(ownerPassword);
   const [owner] = await db.insert(usersTable).values({
@@ -118,7 +127,9 @@ router.get("/me", requireAuth, async (req, res) => {
     res.status(404).json({ error: "Not Found", message: "Організацію не знайдено" });
     return;
   }
-  res.json({ ...org, bookingEngineConfig: undefined });
+  // `modules` is the effective, server-computed list the UI must follow.
+  const { modules } = await getOrgEntitlements(org.id);
+  res.json({ ...org, bookingEngineConfig: undefined, modules });
 });
 
 // ── GET org by id ──────────────────────────────────────────────────
@@ -134,7 +145,8 @@ router.get("/:orgId", requireAuth, async (req, res) => {
     res.status(404).json({ error: "Not Found", message: "Organization not found" });
     return;
   }
-  res.json({ ...org, bookingEngineConfig: undefined });
+  const { modules } = await getOrgEntitlements(org.id);
+  res.json({ ...org, bookingEngineConfig: undefined, modules });
 });
 
 // ── UPDATE org ────────────────────────────────────────────────────
@@ -145,11 +157,24 @@ router.patch("/:orgId", requireAuth, async (req, res) => {
     res.status(403).json({ error: "Forbidden" });
     return;
   }
-  const allowed = ["name", "email", "phone", "address", "website", "logo", "primaryColor", "timezone", "currency", "isActive", "plan", "subscriptionStatus", "guestCardRules", "paymentUrl", "guestGuideUrl"];
+  const allowed = ["name", "email", "phone", "address", "website", "logo", "primaryColor", "timezone", "currency", "guestCardRules", "paymentUrl", "guestGuideUrl"];
+  // Billing-controlled fields: a tenant must not be able to upgrade its own
+  // plan or reactivate itself (plan now decides module access).
+  const billingFields = ["plan", "subscriptionStatus", "isActive"];
+  if (user.role === "super_admin") allowed.push(...billingFields);
+  else if (billingFields.some(k => req.body[k] !== undefined)) {
+    res.status(403).json({ error: "Forbidden", message: "Тариф і статус змінює лише адміністратор платформи" });
+    return;
+  }
+  if (req.body.plan !== undefined && !PLAN_LIMITS[req.body.plan]) {
+    res.status(400).json({ error: "Bad Request", message: `Невідомий тариф: ${req.body.plan}` });
+    return;
+  }
   const updates: Record<string, unknown> = { updatedAt: new Date() };
   for (const key of allowed) {
     if (req.body[key] !== undefined) updates[key] = req.body[key];
   }
+  if (req.body.plan !== undefined) invalidateEntitlements(orgId);
   if (req.body.plan && PLAN_LIMITS[req.body.plan]) {
     const limits = PLAN_LIMITS[req.body.plan];
     updates.maxUnits = limits.maxUnits;

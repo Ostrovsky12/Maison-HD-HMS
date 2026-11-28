@@ -1,8 +1,10 @@
 import { pgTable, serial, text, integer, boolean, timestamp, pgEnum, decimal, varchar, jsonb } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
-export const planEnum = pgEnum("plan", ["basic", "pro", "enterprise"]);
+// "pos" = restaurant/café only (no hotel PMS). See api-server/src/lib/entitlements.ts.
+export const planEnum = pgEnum("plan", ["basic", "pro", "enterprise", "pos"]);
 export const subscriptionStatusEnum = pgEnum("subscription_status", ["active", "trial", "suspended", "cancelled"]);
 export const memberRoleEnum = pgEnum("member_role", ["owner", "admin", "reception", "housekeeper", "accountant"]);
 
@@ -29,7 +31,12 @@ export const organizationsTable = pgTable("organizations", {
   currency: text("currency").default("UAH"),
   taxRate: decimal("tax_rate", { precision: 5, scale: 2 }).default("20.0"),
 
+  // Legacy module flags + integration settings (posterConfig). Module access now
+  // comes from plan + moduleAddons − modulesDisabled (lib/entitlements.ts).
   enabledModules: jsonb("enabled_modules"),
+  moduleAddons: text("module_addons").array().notNull().default(sql`'{}'::text[]`),
+  modulesDisabled: text("modules_disabled").array().notNull().default(sql`'{}'::text[]`),
+  modulesConfigured: boolean("modules_configured").notNull().default(false),
   bookingEngineConfig: jsonb("booking_engine_config"),
   guestCardRules: text("guest_card_rules"),
   paymentUrl: text("payment_url"),

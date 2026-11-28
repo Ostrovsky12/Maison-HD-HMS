@@ -1,6 +1,6 @@
 /**
  * Additive, idempotent schema changes for tenant isolation.
- * Mirrors migrations/002_tenant_isolation.sql. Each statement runs on its own
+ * Mirrors migrations/002_tenant_isolation.sql and 003_module_entitlements.sql. Each statement runs on its own
  * so one failure (e.g. a table that does not exist yet) does not block others.
  */
 import { db } from "@workspace/db";
@@ -19,6 +19,15 @@ export const TENANT_ISOLATION_STATEMENTS = [
   sql`ALTER TABLE IF EXISTS forecasts DROP CONSTRAINT IF EXISTS forecasts_forecast_date_unique`,
   sql`ALTER TABLE IF EXISTS forecasts DROP CONSTRAINT IF EXISTS forecasts_forecast_date_key`,
   sql`CREATE UNIQUE INDEX IF NOT EXISTS forecasts_org_date_unique ON forecasts (organization_id, forecast_date)`,
+  // Module entitlements (migrations/003_module_entitlements.sql)
+  sql`ALTER TABLE IF EXISTS organizations ADD COLUMN IF NOT EXISTS module_addons TEXT[] NOT NULL DEFAULT '{}'::text[]`,
+  sql`ALTER TABLE IF EXISTS organizations ADD COLUMN IF NOT EXISTS modules_disabled TEXT[] NOT NULL DEFAULT '{}'::text[]`,
+  sql`ALTER TABLE IF EXISTS organizations ADD COLUMN IF NOT EXISTS modules_configured BOOLEAN NOT NULL DEFAULT false`,
+  sql`DO $$ BEGIN
+        IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'plan') THEN
+          ALTER TYPE plan ADD VALUE IF NOT EXISTS 'pos';
+        END IF;
+      END $$`,
 ];
 
 export async function ensureTenantIsolationSchema(log: { warn: (o: any, m: string) => void }) {
