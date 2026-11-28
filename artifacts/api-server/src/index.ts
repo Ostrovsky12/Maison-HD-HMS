@@ -16,6 +16,9 @@ import { registerClient, unregisterClient, getOnlinePeers, sendToClient } from "
 import { verifyToken } from "./lib/auth.js";
 import { scheduleBackups } from "./lib/backup.js";
 import { ensureTenantIsolationSchema } from "./lib/tenant-isolation-schema.js";
+import { ensureBankFeedSchema } from "./lib/bank-feed.js";
+import { startPrivatBankSync } from "./lib/privatbank-autoclient.js";
+import { afterApplied as afterBankPaymentApplied } from "./routes/bank-feed.js";
 import { backfillModuleConfig } from "./lib/entitlements.js";
 
 const rawPort = process.env["PORT"];
@@ -891,6 +894,12 @@ async function bootstrap() {
   }
   // Independent of the legacy bootstrap so a failure there cannot skip it.
   await ensureTenantIsolationSchema(logger);
+  try {
+    await ensureBankFeedSchema();
+    startPrivatBankSync((orgId, txId, applied, notify) => afterBankPaymentApplied(orgId, txId, applied, notify, logger), logger);
+  } catch (err) {
+    logger.error({ err }, "Bank feed schema bootstrap failed; bank events will be rejected");
+  }
   // Converts tenants still on legacy enabled_modules flags; keeps their access unchanged.
   await backfillModuleConfig(logger);
   // Deliberately outside the legacy catch: fiscal failures must stop startup.

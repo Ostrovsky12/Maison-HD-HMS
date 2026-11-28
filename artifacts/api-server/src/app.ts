@@ -68,7 +68,8 @@ app.use(express.json({
   verify(req, _res, buffer) {
     if (
       req.originalUrl?.startsWith("/api/inbox/webhooks/instagram") ||
-      req.originalUrl?.startsWith("/api/inbox/webhooks/whatsapp")
+      req.originalUrl?.startsWith("/api/inbox/webhooks/whatsapp") ||
+      req.originalUrl?.startsWith("/api/bank-feed/events/")
     ) {
       (req as any).rawBody = Buffer.from(buffer);
     }
