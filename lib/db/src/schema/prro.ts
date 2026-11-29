@@ -148,10 +148,45 @@ export const fiscalEventsTable = pgTable("fiscal_events", {
   documentIdx: index("fiscal_events_document_idx").on(table.organizationId, table.fiscalDocumentId, table.createdAt),
 }));
 
+/**
+ * KEP keys uploaded by each establishment: the seal of the legal entity and the
+ * keys of its cashiers. The key container and its password are stored
+ * encrypted (lib/encrypt.ts) and are only ever sent to the KEP signer.
+ */
+export const prroSignerKeysTable = pgTable("prro_signer_keys", {
+  id: serial("id").primaryKey(),
+  organizationId: integer("organization_id").notNull().references(() => organizationsTable.id, { onDelete: "cascade" }),
+  legalEntityId: integer("legal_entity_id").notNull().references(() => legalEntitiesTable.id),
+  label: varchar("label", { length: 255 }).notNull(),
+  role: varchar("role", { length: 16 }).notNull().default("cashier"),
+  cashierUserId: integer("cashier_user_id").references(() => usersTable.id),
+  keyFileName: varchar("key_file_name", { length: 255 }),
+  keyContainer: text("key_container").notNull(),
+  keyPassword: text("key_password").notNull(),
+  certificates: jsonb("certificates").notNull().default([]),
+  subjectName: varchar("subject_name", { length: 500 }),
+  drfo: varchar("drfo", { length: 10 }),
+  edrpou: varchar("edrpou", { length: 8 }),
+  certSerial: varchar("cert_serial", { length: 128 }),
+  issuer: varchar("issuer", { length: 500 }),
+  validFrom: timestamp("valid_from", { withTimezone: true }),
+  validTo: timestamp("valid_to", { withTimezone: true }),
+  status: varchar("status", { length: 16 }).notNull().default("unchecked"),
+  checkResult: jsonb("check_result").notNull().default({}),
+  checkedAt: timestamp("checked_at", { withTimezone: true }),
+  isActive: boolean("is_active").notNull().default(true),
+  createdBy: integer("created_by").references(() => usersTable.id),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, table => ({
+  entityIdx: index("prro_signer_keys_entity_idx").on(table.organizationId, table.legalEntityId, table.isActive),
+}));
+
 export const insertPrroRegisterSchema = createInsertSchema(prroRegistersTable).omit({ id: true, createdAt: true, updatedAt: true });
 export const insertFiscalDocumentSchema = createInsertSchema(fiscalDocumentsTable).omit({ id: true, createdAt: true });
 export type PrroRegister = typeof prroRegistersTable.$inferSelect;
 export type PrroShift = typeof prroShiftsTable.$inferSelect;
+export type PrroSignerKey = typeof prroSignerKeysTable.$inferSelect;
 export type FiscalDocument = typeof fiscalDocumentsTable.$inferSelect;
 export type InsertPrroRegister = z.infer<typeof insertPrroRegisterSchema>;
 export type InsertFiscalDocument = z.infer<typeof insertFiscalDocumentSchema>;

@@ -3,8 +3,13 @@ import { Router, type IRouter } from "express";
 import { and, desc, eq, sql } from "drizzle-orm";
 import {
   db, fiscalDocumentsTable, fiscalEventsTable, legalEntitiesTable, prroRegistersTable,
-  prroShiftsTable,
+  prroShiftsTable, prroSignerKeysTable, usersTable,
 } from "@workspace/db";
+import { encrypt } from "../lib/encrypt.js";
+import {
+  certificateChecks, certificateColumns, checkLegalEntity, checkSignerKey, inspectKey, KEY_ROLES, type KeyRole,
+} from "../services/prro-key-check.js";
+import { materialOf, parseStoredKeyRef, storedKeyRef, type KeyMaterial } from "../services/prro-key-store.js";
 import { requireAuth, requireRole } from "../lib/auth.js";
 import { logger } from "../lib/logger.js";
 import { reclassificationError, summarizeRegisterReports } from "../services/prro-accountant.js";
@@ -370,12 +375,223 @@ router.patch("/registers/:registerId", requireAuth, requireRole(...FISCAL_ROLES)
   res.json({ register });
 });
 
+// ── KEP keys uploaded per establishment ──────────────────────────────────────
+
+const KEY_ADMIN_ROLES: readonly string[] = ["super_admin", "owner", "admin"];
+const MAX_KEY_BYTES = 256 * 1024;
+const MAX_CERT_BYTES = 32 * 1024;
+
+const publicKey = (row: typeof prroSignerKeysTable.$inferSelect) => ({
+  id: row.id, legalEntityId: row.legalEntityId, label: row.label, role: row.role, cashierUserId: row.cashierUserId,
+  keyFileName: row.keyFileName, subjectName: row.subjectName, drfo: row.drfo, edrpou: row.edrpou,
+  certSerial: row.certSerial, issuer: row.issuer, validFrom: row.validFrom, validTo: row.validTo,
+  status: row.status, checkResult: row.checkResult, checkedAt: row.checkedAt,
+  certificatesCount: Array.isArray(row.certificates) ? row.certificates.length : 0, createdAt: row.createdAt,
+});
+
+function base64File(value: unknown, max: number, label: string): string {
+  if (typeof value !== "string" || !value) throw new Error(`${label}: файл не передано`);
+  const raw = value.includes(",") && value.startsWith("data:") ? value.slice(value.indexOf(",") + 1) : value;
+  if (!/^[A-Za-z0-9+/=\s]+$/.test(raw)) throw new Error(`${label}: очікується base64`);
+  const bytes = Buffer.from(raw, "base64");
+  if (!bytes.length) throw new Error(`${label}: порожній файл`);
+  if (bytes.length > max) throw new Error(`${label}: файл завеликий`);
+  return bytes.toString("base64");
+}
+
+function certificateList(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 6) throw new Error("certificatesBase64: до 6 файлів сертифікатів");
+  return value.map((item, index) => base64File(item, MAX_CERT_BYTES, `Сертифікат ${index + 1}`));
+}
+
+async function cashierUser(organizationId: number, value: unknown): Promise<number | null> {
+  if (value === undefined || value === null || value === "") return null;
+  const id = positiveInt(value);
+  if (!id) throw new Error("Некоректний касир");
+  const [user] = await db.select({ id: usersTable.id }).from(usersTable)
+    .where(and(eq(usersTable.id, id), eq(usersTable.organizationId, organizationId)));
+  if (!user) throw new Error("Касира не знайдено серед користувачів закладу");
+  return id;
+}
+
+async function entityOf(organizationId: number, legalEntityId: number) {
+  const [entity] = await db.select({
+    id: legalEntitiesTable.id, name: legalEntitiesTable.name, type: legalEntitiesTable.type, edrpou: legalEntitiesTable.edrpou,
+  }).from(legalEntitiesTable).where(and(
+    eq(legalEntitiesTable.id, legalEntityId), eq(legalEntitiesTable.organizationId, organizationId), eq(legalEntitiesTable.isActive, true),
+  ));
+  return entity;
+}
+
+router.get("/keys", requireAuth, requireRole(...FISCAL_ROLES), async (req, res): Promise<void> => {
+  const organizationId = orgId(req);
+  if (!organizationId) return void res.status(403).json({ error: "No organization" });
+  const legalEntityId = positiveInt(req.query.legalEntityId);
+  const rows = await db.select().from(prroSignerKeysTable).where(and(
+    eq(prroSignerKeysTable.organizationId, organizationId), eq(prroSignerKeysTable.isActive, true),
+    ...(legalEntityId ? [eq(prroSignerKeysTable.legalEntityId, legalEntityId)] : []),
+  )).orderBy(prroSignerKeysTable.legalEntityId, prroSignerKeysTable.label);
+  res.json({ keys: rows.map(publicKey) });
+});
+
+router.post("/keys", requireAuth, requireRole(...FISCAL_ROLES), async (req, res): Promise<void> => {
+  const organizationId = orgId(req);
+  if (!organizationId) return void res.status(403).json({ error: "No organization" });
+  const legalEntityId = positiveInt(req.body?.legalEntityId);
+  const label = clean(req.body?.label, 255);
+  const role = req.body?.role ?? "cashier";
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+  if (!legalEntityId || !label || !inSet(role, KEY_ROLES) || !password || password.length > 256) {
+    return void res.status(400).json({ error: "Потрібні юрособа, назва, тип ключа (seal|cashier), файл ключа і пароль" });
+  }
+  let material: KeyMaterial;
+  let cashierUserId: number | null;
+  try {
+    material = {
+      keyBase64: base64File(req.body?.keyBase64, MAX_KEY_BYTES, "Ключ"),
+      password,
+      certificatesBase64: certificateList(req.body?.certificatesBase64) ?? [],
+      fileName: clean(req.body?.keyFileName, 255) ?? null,
+    };
+    cashierUserId = role === "cashier" ? await cashierUser(organizationId, req.body?.cashierUserId) : null;
+  } catch (error) {
+    return void res.status(400).json({ error: (error as Error).message });
+  }
+  const entity = await entityOf(organizationId, legalEntityId);
+  if (!entity) return void res.status(404).json({ error: "Юрособу не знайдено" });
+
+  let inspection;
+  try {
+    inspection = await inspectKey(material);
+  } catch (error) {
+    return void res.status(400).json({ error: `Ключ не відкрито: ${(error as Error).message}` });
+  }
+  const precheck = certificateChecks({ inspection, role: role as KeyRole, entity });
+  if (!precheck.certificate) return void res.status(400).json({ error: precheck.items[0]?.message ?? "Сертифікат не знайдено" });
+
+  const [row] = await db.insert(prroSignerKeysTable).values({
+    organizationId, legalEntityId, label, role, cashierUserId,
+    keyFileName: material.fileName ?? null,
+    keyContainer: encrypt(material.keyBase64)!,
+    keyPassword: encrypt(material.password)!,
+    certificates: inspection.certificatesBase64,
+    ...certificateColumns(precheck.certificate),
+    createdBy: userId(req) ?? null,
+  }).returning();
+  try {
+    const checked = await checkSignerKey({ organizationId, keyId: row.id, applySync: true });
+    res.status(201).json({ key: publicKey(checked.key), result: checked.result });
+  } catch (error) {
+    logger.error({ err: error, keyId: row.id }, "PRRO key check failed after upload");
+    res.status(201).json({ key: publicKey(row), result: null });
+  }
+});
+
+router.patch("/keys/:keyId", requireAuth, requireRole(...FISCAL_ROLES), async (req, res): Promise<void> => {
+  const organizationId = orgId(req);
+  const keyId = positiveInt(req.params.keyId);
+  if (!organizationId) return void res.status(403).json({ error: "No organization" });
+  if (!keyId) return void res.status(400).json({ error: "Некоректний ключ" });
+  const [row] = await db.select().from(prroSignerKeysTable).where(and(
+    eq(prroSignerKeysTable.id, keyId), eq(prroSignerKeysTable.organizationId, organizationId), eq(prroSignerKeysTable.isActive, true),
+  ));
+  if (!row) return void res.status(404).json({ error: "Ключ КЕП не знайдено" });
+  const patch: Partial<typeof prroSignerKeysTable.$inferInsert> = { updatedAt: new Date() };
+  try {
+    if (req.body?.label !== undefined) {
+      const label = clean(req.body.label, 255);
+      if (!label) throw new Error("Назва ключа обов'язкова");
+      patch.label = label;
+    }
+    if (req.body?.cashierUserId !== undefined) patch.cashierUserId = row.role === "cashier" ? await cashierUser(organizationId, req.body.cashierUserId) : null;
+    const replacing = req.body?.keyBase64 !== undefined || req.body?.password !== undefined || req.body?.certificatesBase64 !== undefined;
+    if (replacing) {
+      const current = materialOf(row);
+      const material: KeyMaterial = {
+        keyBase64: req.body?.keyBase64 !== undefined ? base64File(req.body.keyBase64, MAX_KEY_BYTES, "Ключ") : current.keyBase64,
+        password: typeof req.body?.password === "string" && req.body.password ? req.body.password.slice(0, 256) : current.password,
+        certificatesBase64: certificateList(req.body?.certificatesBase64) ?? current.certificatesBase64,
+        fileName: clean(req.body?.keyFileName, 255) ?? current.fileName,
+      };
+      const inspection = await inspectKey(material).catch(error => { throw new Error(`Ключ не відкрито: ${(error as Error).message}`); });
+      Object.assign(patch, {
+        keyFileName: material.fileName ?? null,
+        keyContainer: encrypt(material.keyBase64)!, keyPassword: encrypt(material.password)!,
+        certificates: inspection.certificatesBase64,
+      });
+    }
+  } catch (error) {
+    return void res.status(400).json({ error: (error as Error).message });
+  }
+  await db.update(prroSignerKeysTable).set(patch).where(eq(prroSignerKeysTable.id, keyId));
+  try {
+    const checked = await checkSignerKey({ organizationId, keyId, applySync: true });
+    res.json({ key: publicKey(checked.key), result: checked.result });
+  } catch (error) {
+    fail(res, error, "Помилка перевірки ключа");
+  }
+});
+
+router.delete("/keys/:keyId", requireAuth, requireRole(...FISCAL_ROLES), async (req, res): Promise<void> => {
+  const organizationId = orgId(req);
+  const keyId = positiveInt(req.params.keyId);
+  if (!organizationId) return void res.status(403).json({ error: "No organization" });
+  if (!keyId) return void res.status(400).json({ error: "Некоректний ключ" });
+  const [inUse] = await db.select({ id: prroShiftsTable.id }).from(prroShiftsTable).where(and(
+    eq(prroShiftsTable.organizationId, organizationId), eq(prroShiftsTable.signerKeyId, storedKeyRef(keyId)),
+    sql`${prroShiftsTable.status} in ('opening', 'open', 'closing')`,
+  )).limit(1);
+  if (inUse) return void res.status(409).json({ error: "Ключ використовується у відкритій зміні. Спершу закрийте зміну" });
+  const [row] = await db.update(prroSignerKeysTable).set({
+    isActive: false, keyContainer: "", keyPassword: "", updatedAt: new Date(),
+  }).where(and(eq(prroSignerKeysTable.id, keyId), eq(prroSignerKeysTable.organizationId, organizationId))).returning({ id: prroSignerKeysTable.id });
+  if (!row) return void res.status(404).json({ error: "Ключ КЕП не знайдено" });
+  res.json({ ok: true });
+});
+
+router.post("/keys/:keyId/check", requireAuth, requireRole(...FISCAL_ROLES), async (req, res): Promise<void> => {
+  const organizationId = orgId(req);
+  const keyId = positiveInt(req.params.keyId);
+  if (!organizationId) return void res.status(403).json({ error: "No organization" });
+  if (!keyId) return void res.status(400).json({ error: "Некоректний ключ" });
+  try {
+    const checked = await checkSignerKey({ organizationId, keyId, applySync: req.body?.applySync !== false });
+    res.json({ key: publicKey(checked.key), result: checked.result });
+  } catch (error) {
+    fail(res, error, "Помилка перевірки ключа");
+  }
+});
+
+router.post("/legal-entities/:legalEntityId/dps-check", requireAuth, requireRole(...FISCAL_ROLES), async (req, res): Promise<void> => {
+  const organizationId = orgId(req);
+  const legalEntityId = positiveInt(req.params.legalEntityId);
+  if (!organizationId) return void res.status(403).json({ error: "No organization" });
+  if (!legalEntityId) return void res.status(400).json({ error: "Некоректна юрособа" });
+  try {
+    res.json(await checkLegalEntity({ organizationId, legalEntityId, applySync: req.body?.applySync !== false }));
+  } catch (error) {
+    fail(res, error, "Помилка синхронізації з ДПС");
+  }
+});
+
 router.post("/registers/:registerId/shifts/open", requireAuth, requireRole(...FISCAL_ROLES), async (req, res): Promise<void> => {
   const organizationId = orgId(req);
   const registerId = positiveInt(req.params.registerId);
-  const signerKeyId = clean(req.body?.signerKeyId, 255);
+  const storedKeyId = positiveInt(req.body?.keyId);
+  const signerKeyId = storedKeyId ? storedKeyRef(storedKeyId) : clean(req.body?.signerKeyId, 255);
   if (!organizationId) return void res.status(403).json({ error: "No organization" });
-  if (!registerId || !signerKeyId) return void res.status(400).json({ error: "signerKeyId обов'язковий" });
+  if (!registerId || !signerKeyId) return void res.status(400).json({ error: "Оберіть ключ КЕП касира (keyId)" });
+  const stored = parseStoredKeyRef(signerKeyId);
+  if (stored) {
+    const [key] = await db.select({ cashierUserId: prroSignerKeysTable.cashierUserId }).from(prroSignerKeysTable).where(and(
+      eq(prroSignerKeysTable.id, stored), eq(prroSignerKeysTable.organizationId, organizationId), eq(prroSignerKeysTable.isActive, true),
+    ));
+    if (!key) return void res.status(404).json({ error: "Ключ КЕП не знайдено" });
+    if (key.cashierUserId && key.cashierUserId !== userId(req) && !KEY_ADMIN_ROLES.includes((req as any).user?.role)) {
+      return void res.status(403).json({ error: "Цей ключ закріплено за іншим касиром" });
+    }
+  }
   try {
     const result = await openShift({ organizationId, registerId, signerKeyId, userId: userId(req), requestId: String(req.id ?? "") });
     res.status(201).json(result);
