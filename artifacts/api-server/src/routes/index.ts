@@ -33,6 +33,7 @@ import spaRouter from "./spa.js";
 import eventsRouter from "./events.js";
 import fbRouter from "./fb.js";
 import fbWarehouseRouter from "./fb-warehouse.js";
+import haccpRouter, { ingestRouter as haccpIngestRouter } from "./haccp.js";
 import fbSettingsRouter from "./fb-settings.js";
 import fbExciseRouter from "./fb-excise.js";
 import fbPrroRouter from "./fb-prro.js";
@@ -133,6 +134,9 @@ router.use("/events", requireModule("events"), eventsRouter);
 router.use("/fb", requireModule("fb"), fbRouter);
 router.use("/fb", requireModule("fb"), fbServicePointsRouter);
 router.use("/fb/warehouse", requireModule("fb_warehouse"), fbWarehouseRouter);
+// HACCP journals. Sensors post without a login (per-device secret key), so ingestion comes first.
+router.use("/haccp/ingest", haccpIngestRouter);
+router.use("/haccp", requireModule("fb"), haccpRouter);
 router.use("/fb/settings", requireModule("fb"), fbSettingsRouter);
 router.use("/fb/excise", requireModule("fb"), fbExciseRouter);
 router.use("/fb/prro", requireModule("fb"), fbPrroRouter);

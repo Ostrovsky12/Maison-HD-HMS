@@ -10,8 +10,11 @@ import { submitDocument } from "./prro.js";
 import { refundFiscalSales } from "../services/prro-refund.js";
 import { isPosterManagedOrder } from "../lib/poster-order-bridge.js";
 import { checkItemExcise, commitOrderExcise, exciseMode, resolveOrderExcise, type OrderExcise } from "../lib/excise.js";
+import { deductOrderStock, ensureKitchenSchema, recalcItemCost, refreshAutoStopList, releaseExpiredStops, stopListBlock, takePortions } from "../lib/kitchen.js";
 
 const router = Router();
+// Warehouse/costing/stop-list columns used by the menu, the till and auto stock deduction.
+router.use((_req, _res, next) => { ensureKitchenSchema(pool).then(() => next(), () => next()); });
 const getOrg = (req: any): number => req.user?.organizationId;
 
 // Phase-one bridge owns open orders only. Never independently pay/fiscalize,
@@ -269,7 +272,13 @@ router.get("/items", requireAuth, async (req: any, res) => {
     const conditions: string[] = [`fi.organization_id = $1`];
     const params: any[] = [orgId];
     if (categoryId) { params.push(parseInt(categoryId as string)); conditions.push(`fi.category_id = $${params.length}`); }
-    if (available === "true") conditions.push(`fi.is_available = true`);
+    if (available === "true") {
+      // Selling screens (cashier, waiter) ask for available=true: hide the stop list there too.
+      await ensureKitchenSchema(db_);
+      await releaseExpiredStops(db_, orgId);
+      conditions.push(`fi.is_available = true`);
+      conditions.push(`COALESCE(fi.is_stop_list, false) = false`);
+    }
 
     // Outlet filter: hide items explicitly disabled for this outlet; apply price override
     let outletJoin = "";
@@ -352,14 +361,19 @@ router.post("/items", requireAuth, async (req: any, res) => {
          is_available, is_popular, is_vegetarian, allergens, tags, sort_order, image_url,
          vat_rate, is_alcohol, alcohol_volume_pct, uktzed_code, excise_code,
          volume_l, excise_group,
-         station, legal_entity_id, ingredient_id, item_type)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING *`,
+         station, legal_entity_id, ingredient_id, item_type,
+         tech_card, tax_group_id, price_happy, is_stop_list)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::jsonb,$26,$27,$28) RETURNING *`,
       [orgId, name, description||null, price, categoryId||null, cookMinutes||15,
-       isAvailable, isPopular, isVegetarian, allergens||null, tags||null, sortOrder, imageUrl||null,
+       isAvailable, isPopular, isVegetarian, allergens ? JSON.stringify(allergens) : null, tags ? JSON.stringify(tags) : null, sortOrder, imageUrl||null,
        vat_rate||20, is_alcohol||excise.containsExcise||false, alcohol_volume_pct||null, excise.uktzed, excise_code||null,
        volume_l||null, excise_group||null,
-       station||"kitchen_general", legal_entity_id||null, ingredient_id||null, item_type||"dish"]
+       station||"kitchen_general", legal_entity_id||null, ingredient_id||null, item_type||"dish",
+       // A new dish used to lose its tech card, tax group, happy-hour price and stop-list flag here.
+       Array.isArray(req.body.tech_card) && item_type !== "goods" ? JSON.stringify(req.body.tech_card) : null,
+       req.body.tax_group_id || null, req.body.price_happy || null, req.body.is_stop_list === true]
     );
+    await recalcItemCost(db_, orgId, Number(r.rows[0].id)).catch(() => null);
     res.json({ item: r.rows[0] });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -463,7 +477,8 @@ router.patch("/items/:id", requireAuth, async (req: any, res) => {
       ]
     );
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json({ item: r.rows[0] });
+    const costed = await recalcItemCost(db_, orgId, Number(r.rows[0].id)).catch(() => null);
+    res.json({ item: costed ? { ...r.rows[0], cost_price: costed.cost } : r.rows[0] });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
@@ -956,6 +971,9 @@ router.post("/orders/:id/items", requireAuth, async (req: any, res) => {
       );
       if (!rows.length) return res.status(404).json({ error: "Страву не знайдено" });
       name = rows[0].name; price = rows[0].price;
+      // Stop list and limited portions apply to the till and the waiter app, not only to QR guests.
+      const blocked = await stopListBlock(client, orgId, parseInt(itemId), Number(quantity ?? 1));
+      if (blocked) return res.status(409).json({ error: blocked, code: "STOP_LIST" });
     } else {
       name = req.body.name; price = req.body.price;
     }
@@ -969,6 +987,7 @@ router.post("/orders/:id/items", requireAuth, async (req: any, res) => {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
       [orderId, itemId || null, orgId, name, price, qty, total, notes || null]
     );
+    if (itemId) await takePortions(client, orgId, parseInt(itemId), qty);
 
     // Recalc order total
     const { rows: sumRows } = await client.query(
@@ -1697,222 +1716,13 @@ router.post("/orders/:id/pay", requireAuth, async (req: any, res) => {
       catch (exciseErr: any) { req.log?.warn?.({ err: exciseErr }, "excise commit failed"); }
     }
 
-    // ── Конвертація одиниць: рецепт → базова одиниця складу ─────────────────
-    const UNIT_CONV: Record<string, Record<string, number>> = {
-      "г":    { "кг": 0.001, "г": 1 },
-      "мл":   { "л": 0.001, "мл": 1 },
-      "кг":   { "г": 1000, "кг": 1 },
-      "л":    { "мл": 1000, "л": 1 },
-      "шт":   { "шт": 1 },
-      "пляш": { "пляш": 1 },
-      "пач":  { "пач": 1 },
-    };
-    const unitFactor = (from: string, to: string) => {
-      if (from === to) return 1;
-      return UNIT_CONV[from]?.[to] ?? 1;
-    };
-
     // ── Auto Stock Deduction — списання по тех. картках (non-blocking) ─────────
+    // Брутто з техкарти, напівфабрикати розгорнуті, модифікатори враховані,
+    // скасовані позиції — ні. Одне списання на замовлення (ідемпотентно).
     let stockDeductionLog: any = null;
     try {
-      // 1. Отримуємо всі позиції замовлення
-      const itemsRow = await db_.query(
-        `SELECT oi.item_id, oi.quantity, oi.name
-         FROM fb_order_items oi
-         WHERE oi.order_id = $1`,
-        [orderId]
-      );
-      const orderItems = itemsRow.rows;
-
-      if (orderItems.length > 0) {
-        // 2. Для кожної позиції знаходимо тех. картку
-        const deductions: Array<{
-          ingredientId: number; quantity: number; unit: string;
-          costPerUnit: number; menuItemName: string; deductionType?: string;
-        }> = [];
-
-        for (const oi of orderItems) {
-          // ── Шлях 1: Тех. картка (страви/напої зі складними рецептами) ──────
-          const rcRow = await db_.query(
-            `SELECT id, yield_quantity FROM fb_recipe_cards
-             WHERE menu_item_id = $1 AND organization_id = $2 AND is_active = true
-             LIMIT 1`,
-            [oi.item_id, orgId]
-          );
-
-          if (rcRow.rows.length) {
-            // Тех. картка знайдена — списуємо інгредієнти по рецепту
-            const recipe = rcRow.rows[0];
-            const yieldQty = Number(recipe.yield_quantity) || 1;
-
-            const rciRow = await db_.query(
-              `SELECT rci.ingredient_id, rci.net_quantity, rci.unit AS recipe_unit,
-                      i.cost_per_unit, i.name AS ingredient_name, i.unit AS base_unit
-               FROM fb_recipe_card_items rci
-               JOIN fb_ingredients i ON i.id = rci.ingredient_id
-               WHERE rci.recipe_id = $1`,
-              [recipe.id]
-            );
-
-            for (const rci of rciRow.rows) {
-              // Автоконвертація: г→кг, мл→л та ін.
-              const conv = unitFactor(rci.recipe_unit, rci.base_unit);
-              const deductQty = (Number(rci.net_quantity) * conv / yieldQty) * Number(oi.quantity);
-              if (deductQty <= 0) continue;
-              deductions.push({
-                ingredientId: rci.ingredient_id,
-                quantity: deductQty,
-                unit: rci.base_unit,      // списуємо в базових одиницях складу
-                costPerUnit: Number(rci.cost_per_unit) || 0,
-                menuItemName: oi.name,
-                deductionType: "recipe",
-              });
-            }
-          } else if (oi.item_id) {
-            // ── Завантажуємо дані позиції меню ────────────────────────────────
-            const fbItemRow = await db_.query(
-              `SELECT fi.item_type, fi.tech_card, fi.ingredient_id,
-                      ing.unit AS ing_unit, ing.cost_per_unit AS ing_cost
-               FROM fb_items fi
-               LEFT JOIN fb_ingredients ing ON ing.id = fi.ingredient_id
-               WHERE fi.id = $1 AND fi.organization_id = $2`,
-              [oi.item_id, orgId]
-            );
-            const fbItem = fbItemRow.rows[0];
-
-            // ── Шлях 1.5: tech_card JSONB (наш редактор техкарти) ─────────────
-            const tcLines = Array.isArray(fbItem?.tech_card) ? fbItem.tech_card : null;
-            if (tcLines && tcLines.length > 0 && fbItem?.item_type !== "goods") {
-              for (const line of tcLines) {
-                if (!line.ingredient_id || !line.brutto) continue;
-                const ingRow = await db_.query(
-                  `SELECT unit, cost_per_unit FROM fb_ingredients WHERE id = $1 AND organization_id = $2`,
-                  [line.ingredient_id, orgId]
-                );
-                if (!ingRow.rows.length) continue;
-                const ing = ingRow.rows[0];
-                const conv = unitFactor(line.unit || "г", ing.unit);
-                const deductQty = Number(line.brutto) * conv * Number(oi.quantity);
-                if (deductQty <= 0) continue;
-                deductions.push({
-                  ingredientId: line.ingredient_id,
-                  quantity: deductQty,
-                  unit: ing.unit,
-                  costPerUnit: Number(ing.cost_per_unit) || Number(line.cost_per_unit) || 0,
-                  menuItemName: oi.name,
-                  deductionType: "tech_card",
-                });
-              }
-            } else if (fbItem?.ingredient_id && fbItem?.ing_unit) {
-              // ── Шлях 2: Товар (пряма прив'язка до інгредієнту) ───────────────
-              // 1 продаж = 1 одиниця зі складу × кількість
-              deductions.push({
-                ingredientId: fbItem.ingredient_id,
-                quantity: Number(oi.quantity),
-                unit: fbItem.ing_unit,
-                costPerUnit: Number(fbItem.ing_cost) || 0,
-                menuItemName: oi.name,
-                deductionType: "direct",
-              });
-            }
-            // Якщо жодного зв'язку (послуга) — пропускаємо
-
-            // ── Шлях 3: Модифікатори → склад (tech_card на опції) ────────────────
-            if (Array.isArray(oi.modifiers) && oi.modifiers.length > 0) {
-              const optionIds = oi.modifiers.map((m: any) => m.optionId).filter(Boolean);
-              if (optionIds.length > 0) {
-                const modOptsRow = await db_.query(
-                  `SELECT id, tech_card FROM fb_modifier_options WHERE id = ANY($1) AND tech_card IS NOT NULL`,
-                  [optionIds]
-                );
-                for (const modOpt of modOptsRow.rows) {
-                  const modTc = Array.isArray(modOpt.tech_card) ? modOpt.tech_card : null;
-                  if (!modTc || modTc.length === 0) continue;
-                  for (const line of modTc) {
-                    if (!line.ingredient_id || !line.brutto) continue;
-                    const ingRow2 = await db_.query(
-                      `SELECT unit, cost_per_unit FROM fb_ingredients WHERE id = $1 AND organization_id = $2`,
-                      [line.ingredient_id, orgId]
-                    );
-                    if (!ingRow2.rows.length) continue;
-                    const ing2 = ingRow2.rows[0];
-                    const conv2 = unitFactor(line.unit || "г", ing2.unit);
-                    const deductQty2 = Number(line.brutto) * conv2 * Number(oi.quantity);
-                    if (deductQty2 <= 0) continue;
-                    deductions.push({
-                      ingredientId: line.ingredient_id,
-                      quantity: deductQty2,
-                      unit: ing2.unit,
-                      costPerUnit: Number(ing2.cost_per_unit) || Number(line.cost_per_unit) || 0,
-                      menuItemName: `${oi.name} (мод.)`,
-                      deductionType: "modifier_tech_card",
-                    });
-                  }
-                }
-              }
-            }
-          }
-        }
-
-        if (deductions.length > 0) {
-          // 3. Підбиваємо дублікати по інгредієнту (може бути одна страва в кількох позиціях)
-          const merged: Record<number, typeof deductions[0]> = {};
-          for (const d of deductions) {
-            if (merged[d.ingredientId]) {
-              merged[d.ingredientId].quantity += d.quantity;
-            } else {
-              merged[d.ingredientId] = { ...d };
-            }
-          }
-          const finalDeductions = Object.values(merged);
-
-          // 4. Створюємо запис в fb_stock_writeoffs (reason: auto_sale)
-          const woRow = await db_.query(
-            `INSERT INTO fb_stock_writeoffs
-               (organization_id, writeoff_date, reason, notes, created_by, total_amount)
-             VALUES ($1, CURRENT_DATE, 'auto_sale', $2, $3, 0)
-             RETURNING id`,
-            [
-              orgId,
-              `Авто-списання по замовленню ${receiptNum}`,
-              req.user?.id || null,
-            ]
-          );
-          const writeoffId = woRow.rows[0].id;
-          let totalCost = 0;
-
-          // 5. Записуємо кожен інгредієнт і знімаємо зі складу
-          for (const d of finalDeductions) {
-            const lineTotal = d.quantity * d.costPerUnit;
-            totalCost += lineTotal;
-
-            // Вставка рядка списання
-            await db_.query(
-              `INSERT INTO fb_stock_writeoff_items
-                 (writeoff_id, ingredient_id, quantity, unit, cost_per_unit, total_cost, notes)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-              [writeoffId, d.ingredientId, d.quantity, d.unit, d.costPerUnit, lineTotal,
-               `Авто: ${d.menuItemName}`]
-            );
-
-            // Знімаємо зі складу (не нижче 0)
-            await db_.query(
-              `UPDATE fb_ingredients
-               SET current_stock = GREATEST(0, current_stock - $1), updated_at = NOW()
-               WHERE id = $2 AND organization_id = $3`,
-              [d.quantity, d.ingredientId, orgId]
-            );
-          }
-
-          // 6. Оновлюємо загальну суму списання
-          await db_.query(
-            `UPDATE fb_stock_writeoffs SET total_amount = $1 WHERE id = $2`,
-            [totalCost, writeoffId]
-          );
-
-          stockDeductionLog = { writeoffId, lines: finalDeductions.length, totalCost };
-        }
-      }
+      stockDeductionLog = await deductOrderStock(pool, orgId, orderId, req.user?.userId ?? req.user?.id ?? null, receiptNum);
+      refreshAutoStopList(db_, orgId).catch(() => null);
     } catch (stockErr: any) {
       // Non-blocking — не ламаємо оплату якщо списання не спрацювало
       console.error("[AUTO STOCK DEDUCTION] Error:", stockErr.message);

@@ -9,7 +9,7 @@ import {
   Monitor, Brain, Heart, Wallet, Wrench, ChefHat, Bike, BedDouble, Truck,
   Activity, Layers, ClipboardList, Target, Landmark, Tag, Star,
   ChevronRight, Menu, Sparkles, Search, Wine, Moon, Package, QrCode, Coins, BellOff,
-  Smartphone, Leaf, Phone, Hammer, Warehouse, Printer, CalendarRange,
+  Smartphone, Leaf, Phone, Hammer, Warehouse, Printer, CalendarRange, ShieldCheck,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -121,6 +121,7 @@ const NAV: NavSection[] = [
       { name: "Каси (реєстри)",   path: "/fb/registers",  icon: Printer,         roles: ["super_admin","owner","manager"],      moduleKey: "fb" },
       { name: "Пакування",        path: "/fb/packaging",  icon: Package,         roles: ["super_admin","owner","manager"],      moduleKey: "fb" },
       { name: "Стоп-лист",        path: "/fb/stop-list",  icon: Tag,             roles: ["super_admin","owner","manager"],      moduleKey: "fb" },
+      { name: "HACCP",            path: "/haccp",         icon: ShieldCheck,     roles: ["super_admin","owner","manager"],      moduleKey: "fb" },
     ],
   },
   {

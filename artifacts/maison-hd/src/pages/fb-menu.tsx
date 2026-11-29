@@ -401,11 +401,22 @@ function warehouseIngToTechUnit(ing: any): { unit: string; cost_per_unit: number
   return { unit, cost_per_unit: cost };
 }
 
+/** Cost is taken from brutto: the warehouse writes off the whole brutto, waste included (same as the server). */
 function computeTechCardCost(techCard?: TechCardLine[]): number {
-  return (techCard || []).reduce((sum, l) => {
-    const netto = (l.brutto || 0) * (1 - (l.waste_pct || 0) / 100);
-    return sum + netto * (l.cost_per_unit || 0);
-  }, 0);
+  return (techCard || []).reduce((sum, l) => sum + (l.brutto || 0) * (l.cost_per_unit || 0), 0);
+}
+
+/** Current warehouse price per tech-card unit (prices change with every receipt). */
+function withFreshPrices(lines: TechCardLine[], ingredients: any[]): TechCardLine[] {
+  return lines.map(l => {
+    const ing = l.ingredient_id ? ingredients.find((x: any) => x.id === l.ingredient_id) : null;
+    if (!ing) return l;
+    const t = warehouseIngToTechUnit(ing);
+    const line = (l.unit || "").trim();
+    // the line is kept in г/мл/шт; convert when the line unit differs from the default one
+    const k = line === t.unit ? 1 : (line === "кг" || line === "л") && (t.unit === "г" || t.unit === "мл") ? 1000 : 1;
+    return { ...l, cost_per_unit: t.cost_per_unit * k };
+  });
 }
 
 // ─── Ingredient search input ───────────────────────────────────────────────────
@@ -474,7 +485,7 @@ function printCalcCard(itemName: string, categoryName: string, price: number, li
 
   const rows = lines.map(l => {
     const netto = (l.brutto || 0) * (1 - (l.waste_pct || 0) / 100);
-    const cost = netto * (l.cost_per_unit || 0);
+    const cost = (l.brutto || 0) * (l.cost_per_unit || 0);
     return `<tr>
       <td>${l.name || "—"}</td>
       <td class="num">${(l.brutto || 0).toFixed(1)}</td>
@@ -549,12 +560,13 @@ function printCalcCard(itemName: string, categoryName: string, price: number, li
 
 // ─── Tech Card Editor ──────────────────────────────────────────────────────────
 
-function TechCardEditor({ value, onChange, itemPrice, itemName, categoryName }: {
+function TechCardEditor({ value, onChange, itemPrice, itemName, categoryName, itemId }: {
   value: TechCardLine[];
   onChange: (v: TechCardLine[]) => void;
   itemPrice?: string;
   itemName?: string;
   categoryName?: string;
+  itemId?: number;
 }) {
   const { data } = useQuery({
     queryKey: ["wh-ingredients-tc"],
@@ -570,13 +582,27 @@ function TechCardEditor({ value, onChange, itemPrice, itemName, categoryName }: 
     onChange(value.map((l, idx) => idx === i ? { ...l, ...patch } : l));
   }
 
-  const totalCost = computeTechCardCost(value);
+  const { data: recData } = useQuery({
+    queryKey: ["wh-recipes-tc"],
+    queryFn: () => apiFetch("/api/fb/warehouse/recipes"),
+    enabled: !!itemId,
+    staleTime: 60_000,
+  });
+  const warehouseCard = itemId ? ((recData as any)?.recipes || []).find((r: any) => r.menu_item_id === itemId) : null;
+  const fresh = withFreshPrices(value, allIngredients);
+  const totalCost = computeTechCardCost(fresh);
   const price = parseFloat(itemPrice || "0");
   const foodcost = price > 0 ? (totalCost / price) * 100 : 0;
   const margin = price > 0 ? price - totalCost : 0;
 
   return (
     <div className="space-y-3">
+      {warehouseCard && (
+        <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+          Для цієї страви є техкарта на складі «{warehouseCard.name}». Собівартість і списання продуктів беруться з неї
+          ({Number(warehouseCard.cost_per_portion || 0).toFixed(2)} ₴/порцію), а цей список не використовується.
+        </div>
+      )}
       {/* Cost summary */}
       {value.length > 0 && (
         <div className="grid grid-cols-3 gap-3">
@@ -612,7 +638,7 @@ function TechCardEditor({ value, onChange, itemPrice, itemName, categoryName }: 
       {/* Lines */}
       {value.map((line, i) => {
         const netto = (line.brutto || 0) * (1 - (line.waste_pct || 0) / 100);
-        const lineCost = netto * (line.cost_per_unit || 0);
+        const lineCost = (line.brutto || 0) * (fresh[i]?.cost_per_unit || 0);
         const ing = allIngredients.find((x: any) => x.id === line.ingredient_id);
         const excise = ing && (ing.is_excise || ing.category === "Алкоголь");
         return (
@@ -664,7 +690,7 @@ function TechCardEditor({ value, onChange, itemPrice, itemName, categoryName }: 
         </Button>
         {value.length > 0 && (
           <Button variant="outline" size="sm" className="h-8 text-xs gap-1.5 shrink-0"
-            onClick={() => printCalcCard(itemName || "Страва", categoryName || "", parseFloat(itemPrice || "0"), value)}>
+            onClick={() => printCalcCard(itemName || "Страва", categoryName || "", parseFloat(itemPrice || "0"), fresh)}>
             <Printer className="w-3.5 h-3.5" /> Калькуляційна карта
           </Button>
         )}
@@ -1288,6 +1314,7 @@ function ItemDialog({
             itemPrice={form.price}
             itemName={form.name}
             categoryName={categories.find(c => c.id === form.categoryId)?.name}
+            itemId={form.id}
           />
         )}
 
@@ -1453,7 +1480,7 @@ function ItemCard({ item, onEdit, onDelete, onToggleAvailable, onToggleStopList,
           </div>
         </div>
         {(() => {
-          const cost = computeTechCardCost((item.tech_card || []).map((l: any) => ({
+          const cost = Number((item as any).cost_price) > 0 ? Number((item as any).cost_price) : computeTechCardCost((item.tech_card || []).map((l: any) => ({
             ingredient_id: null,
             name: l.name || "",
             brutto: l.brutto ?? l.quantity ?? 0,
