@@ -59,6 +59,8 @@ export type FiscalSourceItem = {
   vatRate?: string | number | null;
   productCode?: string | null;
   uktzed?: string | null;
+  /** Excise stamps (серія та номер / e-stamp value) for alcohol lines. */
+  exciseLabels?: string[] | null;
   legalEntityId?: number | null;
   metadata?: Record<string, unknown>;
 };
@@ -73,6 +75,7 @@ export type NormalizedFiscalItem = {
   vatRate?: string;
   productCode?: string;
   uktzed?: string;
+  exciseLabels?: string[];
   legalEntityId: number;
   metadata?: Record<string, unknown>;
 };
@@ -129,6 +132,12 @@ export function normalizeFiscalItems(
         !Number.isFinite(amount) || amount < 0) {
       throw new Error(`Некоректна фіскальна позиція #${index + 1}`);
     }
+    const exciseLabels = Array.isArray(item.exciseLabels)
+      ? [...new Set(item.exciseLabels.map(label => String(label ?? "").trim()).filter(Boolean))]
+      : [];
+    if (exciseLabels.some(label => label.length > 64)) {
+      throw new Error(`Акцизна марка позиції «${name}» довша за 64 символи`);
+    }
     const legalEntityId = item.legalEntityId ?? defaultLegalEntityId ?? undefined;
     if (!legalEntityId || !Number.isInteger(Number(legalEntityId)) || Number(legalEntityId) <= 0) {
       throw new Error(`Для позиції «${name}» не визначено продавця`);
@@ -142,7 +151,8 @@ export function normalizeFiscalItems(
       ...(item.taxCode ? { taxCode: String(item.taxCode).trim() } : {}),
       ...(item.vatRate !== undefined && item.vatRate !== null && String(item.vatRate).trim() ? { vatRate: String(item.vatRate).trim() } : {}),
       ...(item.productCode ? { productCode: String(item.productCode).trim() } : {}),
-      ...(item.uktzed ? { uktzed: String(item.uktzed).trim() } : {}),
+      ...(item.uktzed ? { uktzed: String(item.uktzed).replace(/\s+/g, "") } : {}),
+      ...(exciseLabels.length ? { exciseLabels } : {}),
       legalEntityId: Number(legalEntityId),
       ...(item.metadata ? { metadata: item.metadata } : {}),
     };

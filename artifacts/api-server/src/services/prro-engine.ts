@@ -254,7 +254,7 @@ export function toPrroLine(line: SourceLine, profile: TaxProfile, sourceType: st
   return {
     code: line.productCode ?? null,
     name,
-    uktzed: line.uktzed && /^[0-9]{4,10}$/.test(line.uktzed) ? line.uktzed : null,
+    uktzed: line.uktzed && /^(?:\d{10}|\d{8}|\d{6}|\d{4}|00\d{3})$/.test(line.uktzed) ? line.uktzed : null,
     dkpp: line.dkpp ?? null,
     unitCode: UNIT_CODES[unitName] ?? null,
     unitName,
@@ -262,7 +262,7 @@ export function toPrroLine(line: SourceLine, profile: TaxProfile, sourceType: st
     unitPrice,
     cost: amount,
     letters: lineLetters(taxable, profile) ?? null,
-    exciseLabels: line.exciseLabels,
+    exciseLabels: Array.isArray(line.exciseLabels) && line.exciseLabels.length ? line.exciseLabels.slice(0, 1000) : undefined,
     vatCategory: category,
     taxCode: line.taxCode,
     vatRate: line.vatRate,

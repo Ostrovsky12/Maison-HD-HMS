@@ -11,6 +11,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
+import { UktzedField } from "@/components/excise/uktzed-field";
+import { formatUktzed, isValidUktzed } from "@/components/excise/excise-api";
 import {
   Plus, Pencil, Trash2, Search, Upload, X, Image,
   Leaf, Star, Wine, AlertTriangle, ChefHat, Clock,
@@ -611,8 +613,11 @@ function TechCardEditor({ value, onChange, itemPrice, itemName, categoryName }: 
       {value.map((line, i) => {
         const netto = (line.brutto || 0) * (1 - (line.waste_pct || 0) / 100);
         const lineCost = netto * (line.cost_per_unit || 0);
+        const ing = allIngredients.find((x: any) => x.id === line.ingredient_id);
+        const excise = ing && (ing.is_excise || ing.category === "Алкоголь");
         return (
-          <div key={i} className="grid grid-cols-[1fr_68px_56px_56px_72px_24px] gap-1.5 items-center">
+          <div key={i}>
+          <div className="grid grid-cols-[1fr_68px_56px_56px_72px_24px] gap-1.5 items-center">
             <IngSearchInput
               name={line.name}
               allIngredients={allIngredients}
@@ -643,6 +648,12 @@ function TechCardEditor({ value, onChange, itemPrice, itemName, categoryName }: 
             <button onClick={() => remove(i)} className="text-muted-foreground hover:text-destructive">
               <X className="w-4 h-4" />
             </button>
+          </div>
+          {excise && (
+            <div className={`text-[10px] mt-0.5 px-1 ${ing.uktzed_code ? "text-purple-700" : "text-destructive"}`}>
+              🍷 {ing.uktzed_code ? `УКТЗЕД ${formatUktzed(ing.uktzed_code)}` : "немає УКТЗЕД — додайте на складі"} · у чек піде марка відкритої пляшки
+            </div>
+          )}
           </div>
         );
       })}
@@ -947,7 +958,21 @@ function ItemDialog({
     set("allergens", list.includes(key) ? list.filter(a => a !== key) : [...list, key]);
   }
 
-  const valid = !!form.name?.trim() && parseFloat(form.price || "0") >= 0;
+  // Excise ingredients in the tech card / linked goods: the cocktail inherits
+  // the УКТЗЕД of its strongest spirit when it has no code of its own.
+  const exciseUses = (form.item_type === "goods"
+    ? [{ ingredient_id: form.ingredient_id, brutto: 1 }]
+    : (form.tech_card || []) as any[])
+    .map((l: any) => ({ l, ing: ingredients.find((i: any) => i.id === l.ingredient_id) }))
+    .filter(({ ing }) => ing && (ing.is_excise || ing.category === "Алкоголь"));
+  const inheritedUktzed = exciseUses
+    .filter(({ ing }) => ing.uktzed_code)
+    .sort((a, b) => (Number(b.l.brutto) || 0) * (Number(b.ing.alcohol_volume_pct) || 1) - (Number(a.l.brutto) || 0) * (Number(a.ing.alcohol_volume_pct) || 1))[0]?.ing.uktzed_code ?? null;
+  const exciseNoCode = exciseUses.filter(({ ing }) => !ing.uktzed_code).map(({ ing }) => ing.name);
+  const showExcise = !!form.is_alcohol || exciseUses.length > 0;
+  const uktzedOk = !showExcise || (form.uktzed_code ? isValidUktzed(form.uktzed_code) : !!inheritedUktzed);
+
+  const valid = !!form.name?.trim() && parseFloat(form.price || "0") >= 0 && uktzedOk;
 
   // Flatten categories for display: station > subcats, then standalone cats
   const stations = categories.filter(c => !c.parent_id && c.station);
@@ -1197,19 +1222,30 @@ function ItemDialog({
 
             <div className="border rounded p-3 space-y-3">
               <div className="flex items-center gap-2">
-                <Switch checked={!!form.is_alcohol} onCheckedChange={v => set("is_alcohol", v)} />
-                <div className="flex items-center gap-1.5"><Wine className="w-4 h-4 text-purple-600" /><span className="text-sm font-medium">Алкоголь</span></div>
+                <Switch checked={showExcise} onCheckedChange={v => set("is_alcohol", v)} disabled={exciseUses.length > 0} />
+                <div className="flex items-center gap-1.5"><Wine className="w-4 h-4 text-purple-600" /><span className="text-sm font-medium">Алкоголь / підакцизний товар</span></div>
+                {exciseUses.length > 0 && <span className="text-[11px] text-muted-foreground">— у техкарті є {exciseUses.map(u => u.ing.name).join(", ")}</span>}
               </div>
-              {form.is_alcohol && (
+              {showExcise && (
                 <div className="grid grid-cols-2 gap-3 pt-2 border-t">
                   <div>
-                    <Label>Код УКЗЕД</Label>
-                    <Input value={form.uktzed_code || ""} onChange={e => set("uktzed_code", e.target.value)} className="mt-1" placeholder="2208909900" />
+                    <Label>Код УКТЗЕД {inheritedUktzed ? "" : <span className="text-destructive">*</span>}</Label>
+                    <div className="mt-1">
+                      <UktzedField value={form.uktzed_code || ""} onChange={v => set("uktzed_code", v)} name={form.name}
+                        inherited={inheritedUktzed} required={!inheritedUktzed} autoSuggest={!inheritedUktzed} />
+                    </div>
                   </div>
                   <div>
                     <Label>Акцизний код</Label>
                     <Input value={form.excise_code || ""} onChange={e => set("excise_code", e.target.value)} className="mt-1" />
                   </div>
+                  {exciseNoCode.length > 0 && (
+                    <p className="col-span-2 text-xs text-destructive">Інгредієнти без УКТЗЕД: {exciseNoCode.join(", ")}. Додайте код на складі — він потрапить у чек.</p>
+                  )}
+                  <p className="col-span-2 text-[11px] text-muted-foreground">
+                    У фіскальному чеку: УКТЗЕД {form.uktzed_code && isValidUktzed(form.uktzed_code) ? formatUktzed(form.uktzed_code) : inheritedUktzed ? formatUktzed(inheritedUktzed) : "—"} + акцизна марка
+                    {form.item_type === "goods" ? " кожної проданої пляшки (сканується на касі)." : " відкритої пляшки (сканується один раз, коли бармен відкриває пляшку)."}
+                  </p>
                 </div>
               )}
             </div>
@@ -1793,7 +1829,7 @@ export default function FbMenu() {
         allergens: data.allergens || [], tags: data.tags || [],
         imageUrl: data.image_url || null,
         vat_rate: data.vat_rate, tax_group_id: data.tax_group_id || null,
-        is_alcohol: data.is_alcohol, uktzed_code: data.uktzed_code || null, excise_code: data.excise_code || null,
+        is_alcohol: data.is_alcohol, uktzed_code: data.uktzed_code ? String(data.uktzed_code).replace(/\D/g, "") : null, excise_code: data.excise_code || null,
         is_stop_list: data.is_stop_list, station: data.station,
         tech_card: data.item_type === "dish" ? (data.tech_card || null) : null,
         item_type: data.item_type || "dish",

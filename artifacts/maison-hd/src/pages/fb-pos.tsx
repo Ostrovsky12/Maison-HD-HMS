@@ -17,6 +17,8 @@ import {
   Scissors, PlusCircle, Layers, ShieldCheck,
 } from "lucide-react";
 import { format } from "date-fns";
+import { ExciseCheckDialog, fetchOrderExcise } from "@/components/excise/excise-check-dialog";
+import type { OrderExcise } from "@/components/excise/excise-api";
 import { uk } from "date-fns/locale";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -276,6 +278,7 @@ function PaymentDialog({ order, onPaid, onClose }: {
   const [given, setGiven]                 = useState("");
   const [tipPct, setTipPct]               = useState(0);
   const [loading, setLoading]             = useState(false);
+  const [exciseCheck, setExciseCheck]     = useState<OrderExcise | null>(null);
   const [fiscalResult, setFiscalResult]   = useState<any>(null);
   const [discounts, setDiscounts]         = useState<any[]>([]);
   const [selectedDiscount, setSelectedDiscount] = useState<any>(null);
@@ -357,9 +360,14 @@ function PaymentDialog({ order, onPaid, onClose }: {
     setMixedPayments(prev => prev.filter((_, i) => i !== idx));
   };
 
-  const pay = async () => {
+  const pay = async (exciseChecked = false) => {
     setLoading(true);
     try {
+      // Alcohol: УКТЗЕД + excise stamps must be in place before the receipt.
+      if (!exciseChecked) {
+        const excise = await fetchOrderExcise(order.id).catch(() => null);
+        if (excise && excise.lines.length && !excise.complete) { setExciseCheck(excise); return; }
+      }
       const body: any = {
         discountAmount: discountAmt,
         tipAmount: tipAmt,
@@ -377,6 +385,7 @@ function PaymentDialog({ order, onPaid, onClose }: {
       }
       const r = await apiFetch(`/fb/orders/${order.id}/pay`, { method: "POST", body: JSON.stringify(body) });
       const d = await r.json();
+      if (r.status === 409 && d.code === "EXCISE_STAMPS_REQUIRED") { setExciseCheck({ ...d.excise, mode: "strict" }); return; }
       if (!r.ok) { toast({ title: "Помилка", description: d.error, variant: "destructive" }); return; }
       if (d.fiscal) setFiscalResult(d.fiscal);
       onPaid(d);
@@ -618,11 +627,16 @@ function PaymentDialog({ order, onPaid, onClose }: {
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} className="border-white/10 text-white/60">Скасувати</Button>
-          <Button onClick={pay} disabled={!canPay || loading} className="bg-indigo-600 hover:bg-indigo-500 text-white min-w-28">
+          <Button onClick={() => pay()} disabled={!canPay || loading} className="bg-indigo-600 hover:bg-indigo-500 text-white min-w-28">
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <><CheckCircle2 className="w-4 h-4 mr-1.5" /> Сплачено</>}
           </Button>
         </DialogFooter>
       </DialogContent>
+      {exciseCheck && (
+        <ExciseCheckDialog dark orderId={order.id} initial={exciseCheck}
+          onClose={() => setExciseCheck(null)}
+          onReady={() => { setExciseCheck(null); pay(true); }} />
+      )}
     </Dialog>
   );
 }

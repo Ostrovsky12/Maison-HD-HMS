@@ -8,6 +8,8 @@ import {
   TrendingUp, Archive, DollarSign, Power, RotateCcw, Send,
   Receipt as ReceiptIcon,
 } from "lucide-react";
+import { ExciseCheckDialog, fetchOrderExcise } from "@/components/excise/excise-check-dialog";
+import type { OrderExcise } from "@/components/excise/excise-api";
 
 // ─── API ──────────────────────────────────────────────────────────────────────
 const API = "/api/fb";
@@ -1368,10 +1370,8 @@ function PaymentModal({ order, onClose, onDone }: { order: ActiveOrder; onClose:
   const [error, setError] = useState("");
   const [isFiscal, setIsFiscal] = useState(true);
 
-  // ── Uncorking (розкоркування пляшок) ──
-  const alcoholItems = (order.items || []).filter(i => i.is_alcohol && i.status !== "cancelled");
-  const [step, setStep] = useState<"uncork" | "pay">(alcoholItems.length > 0 ? "uncork" : "pay");
-  const [uncorked, setUncorked] = useState<Set<number>>(new Set());
+  // ── Акцизні марки: нова пляшка / пляшка цілою — сканування перед чеком ──
+  const [exciseCheck, setExciseCheck] = useState<OrderExcise | null>(null);
 
   // ── Discount ──
   const [discountEnabled, setDiscountEnabled] = useState(false);
@@ -1426,10 +1426,14 @@ function PaymentModal({ order, onClose, onDone }: { order: ActiveOrder; onClose:
     return true;
   }
 
-  async function handlePay() {
+  async function handlePay(exciseChecked = false) {
     if (!canPay()) return;
     setPaying(true); setError("");
     try {
+      if (!exciseChecked) {
+        const excise = await fetchOrderExcise(order.id).catch(() => null);
+        if (excise && excise.lines.length && !excise.complete) { setExciseCheck(excise); setPaying(false); return; }
+      }
       let body: any = {
         discountAmount: discountAmount > 0 ? discountAmount : undefined,
         discountLabel:  discountEnabled && discountAmount > 0
@@ -1464,86 +1468,14 @@ function PaymentModal({ order, onClose, onDone }: { order: ActiveOrder; onClose:
 
   const selectedInfo = PAY_METHODS.find(m => m.id === mode)!;
 
-  // ── Uncorking step ────────────────────────────────────────────────────────────
-  if (step === "uncork") {
-    const allUncorked = alcoholItems.every(i => uncorked.has(i.id));
-    return (
-      <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-        <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl flex flex-col max-h-[95vh]">
-          <div className="flex items-center justify-between p-4 border-b shrink-0">
-            <div>
-              <h3 className="font-bold text-base">🍾 Розкоркування пляшок</h3>
-              <p className="text-xs text-gray-500">
-                {order.tableNumber ? `Стіл ${order.tableNumber}` : "Замовлення"} · {order.guest_name}
-              </p>
-            </div>
-            <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-gray-100"><X className="w-5 h-5" /></button>
-          </div>
-          <div className="p-4 flex-1 overflow-y-auto">
-            <p className="text-xs text-gray-500 mb-3">
-              Підтвердіть розкоркування кожної алкогольної позиції перед оплатою
-            </p>
-            <div className="space-y-2">
-              {alcoholItems.map(item => {
-                const done = uncorked.has(item.id);
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => setUncorked(prev => {
-                      const next = new Set(prev);
-                      if (next.has(item.id)) next.delete(item.id); else next.add(item.id);
-                      return next;
-                    })}
-                    className={`w-full flex items-center gap-3 p-3 rounded-xl border-2 transition-all text-left ${
-                      done ? "border-green-400 bg-green-50" : "border-gray-200 hover:border-amber-300 hover:bg-amber-50"
-                    }`}
-                  >
-                    <div className={`w-9 h-9 rounded-full flex items-center justify-center text-lg shrink-0 ${done ? "bg-green-100" : "bg-amber-100"}`}>
-                      {done ? "✅" : "🍾"}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-semibold truncate">{item.name}</p>
-                      <p className="text-xs text-gray-500">{item.quantity} × {parseFloat(item.price).toFixed(2)} ₴</p>
-                    </div>
-                    <span className={`text-xs font-bold shrink-0 ${done ? "text-green-600" : "text-gray-400"}`}>
-                      {done ? "Відкорковано" : "Натисніть"}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            {alcoholItems.length > 1 && (
-              <button
-                onClick={() => setUncorked(new Set(alcoholItems.map(i => i.id)))}
-                className="mt-3 w-full py-2 text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl hover:bg-amber-100 transition-colors"
-              >
-                Підтвердити всі ({alcoholItems.length})
-              </button>
-            )}
-          </div>
-          <div className="p-4 border-t shrink-0">
-            <button
-              disabled={!allUncorked}
-              onClick={() => setStep("pay")}
-              className={`w-full py-3 rounded-xl font-bold text-sm transition-all ${
-                allUncorked
-                  ? "bg-green-600 text-white hover:bg-green-700 shadow-md"
-                  : "bg-gray-100 text-gray-400 cursor-not-allowed"
-              }`}
-            >
-              {allUncorked
-                ? "Перейти до оплати →"
-                : `Підтвердіть ще ${alcoholItems.length - uncorked.size} позиції`}
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   // ── Payment step ─────────────────────────────────────────────────────────────
   return (
     <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+      {exciseCheck && (
+        <ExciseCheckDialog orderId={order.id} initial={exciseCheck}
+          onClose={() => setExciseCheck(null)}
+          onReady={() => { setExciseCheck(null); handlePay(true); }} />
+      )}
       <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl flex flex-col max-h-[95vh] overflow-y-auto">
 
         {/* Header */}
@@ -1785,7 +1717,7 @@ function PaymentModal({ order, onClose, onDone }: { order: ActiveOrder; onClose:
           )}
 
           <button
-            onClick={handlePay}
+            onClick={() => handlePay()}
             disabled={!canPay()}
             className="w-full py-4 bg-green-600 text-white font-bold rounded-xl text-lg hover:bg-green-700 disabled:opacity-40 transition-colors shadow-lg flex items-center justify-center gap-2"
           >

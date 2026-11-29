@@ -9,6 +9,7 @@ import { allocatePositiveFiscalItems, orchestrateFiscalization, isSubmissionElig
 import { submitDocument } from "./prro.js";
 import { refundFiscalSales } from "../services/prro-refund.js";
 import { isPosterManagedOrder } from "../lib/poster-order-bridge.js";
+import { checkItemExcise, commitOrderExcise, exciseMode, resolveOrderExcise, type OrderExcise } from "../lib/excise.js";
 
 const router = Router();
 const getOrg = (req: any): number => req.user?.organizationId;
@@ -342,6 +343,10 @@ router.post("/items", requireAuth, async (req: any, res) => {
       station = "kitchen_general", legal_entity_id, ingredient_id, item_type = "dish",
     } = req.body;
     const db_ = (db as any).$client;
+    const excise = await checkItemExcise(db_, orgId, {
+      is_alcohol, uktzed_code, tech_card: req.body.tech_card, ingredient_id, item_type,
+    });
+    if (excise.error) return res.status(400).json({ error: excise.error, field: "uktzed_code" });
     const r = await db_.query(
       `INSERT INTO fb_items (organization_id, name, description, price, category_id, cook_minutes,
          is_available, is_popular, is_vegetarian, allergens, tags, sort_order, image_url,
@@ -351,7 +356,7 @@ router.post("/items", requireAuth, async (req: any, res) => {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING *`,
       [orgId, name, description||null, price, categoryId||null, cookMinutes||15,
        isAvailable, isPopular, isVegetarian, allergens||null, tags||null, sortOrder, imageUrl||null,
-       vat_rate||20, is_alcohol||false, alcohol_volume_pct||null, uktzed_code||null, excise_code||null,
+       vat_rate||20, is_alcohol||excise.containsExcise||false, alcohol_volume_pct||null, excise.uktzed, excise_code||null,
        volume_l||null, excise_group||null,
        station||"kitchen_general", legal_entity_id||null, ingredient_id||null, item_type||"dish"]
     );
@@ -382,6 +387,24 @@ router.patch("/items/:id", requireAuth, async (req: any, res) => {
     const priceHappyVal = req.body.hasOwnProperty("price_happy") ? (price_happy ?? null) : undefined;
     const allergensVal = req.body.hasOwnProperty("allergens") ? (allergens ?? null) : undefined;
     const tagsVal = req.body.hasOwnProperty("tags") ? (tags ?? null) : undefined;
+    let uktzedVal: string | null = uktzed_code || null;
+    let alcoholVal: boolean | null = is_alcohol ?? null;
+    if (["is_alcohol", "uktzed_code", "tech_card", "ingredient_id", "item_type"].some(k => req.body.hasOwnProperty(k))) {
+      const { rows: cur } = await db_.query(
+        `SELECT is_alcohol, uktzed_code, tech_card, ingredient_id, item_type FROM fb_items WHERE id = $1 AND organization_id = $2`, [id, orgId]);
+      if (!cur[0]) return res.status(404).json({ error: "Not found" });
+      const merged = {
+        is_alcohol: is_alcohol ?? cur[0].is_alcohol,
+        uktzed_code: req.body.hasOwnProperty("uktzed_code") ? uktzed_code : cur[0].uktzed_code,
+        tech_card: techCardVal !== undefined ? techCardVal : cur[0].tech_card,
+        ingredient_id: ingredientIdVal !== undefined ? ingredientIdVal : cur[0].ingredient_id,
+        item_type: item_type || cur[0].item_type,
+      };
+      const excise = await checkItemExcise(db_, orgId, merged);
+      if (excise.error) return res.status(400).json({ error: excise.error, field: "uktzed_code" });
+      uktzedVal = excise.uktzed;
+      if (excise.containsExcise && !merged.is_alcohol) alcoholVal = true;
+    }
     const r = await db_.query(
       `UPDATE fb_items SET
          name               = COALESCE($1, name),
@@ -415,7 +438,7 @@ router.patch("/items/:id", requireAuth, async (req: any, res) => {
        WHERE id = $18 AND organization_id = $19 RETURNING *`,
       [name||null, description||null, price??null, categoryId||null, cookMinutes??null,
        isAvailable??null, isPopular??null, isVegetarian??null, sortOrder??null,
-       vat_rate??null, is_alcohol??null, alcohol_volume_pct??null, uktzed_code||null, excise_code||null,
+       vat_rate??null, alcoholVal, alcohol_volume_pct??null, uktzedVal, excise_code||null,
        station||null, legal_entity_id||null,
        ingredientIdVal ?? null,
        id, orgId,
@@ -1494,6 +1517,23 @@ router.post("/orders/:id/pay", requireAuth, async (req: any, res) => {
       res.status(400).json({ error: "Order already closed" }); return;
     }
 
+    // Excise goods: every alcohol line needs УКТЗЕД and an excise stamp in the
+    // receipt (scanned when the bottle is opened, or per bottle sold whole).
+    let excise: OrderExcise | null = null;
+    try {
+      excise = await resolveOrderExcise(db_, orgId, orderId);
+    } catch (exciseErr: any) {
+      req.log?.warn?.({ err: exciseErr }, "excise resolution failed");
+    }
+    if (excise && !excise.complete && await exciseMode(db_, orgId) === "strict") {
+      res.status(409).json({
+        error: "Для алкогольних позицій потрібні код УКТЗЕД і акцизні марки. Відскануйте марки й повторіть оплату.",
+        code: "EXCISE_STAMPS_REQUIRED",
+        excise,
+      });
+      return;
+    }
+
     const baseAmount  = Number(order.total_amount) - Number(discountAmount);
     const tip         = Number(tipAmount) || 0;
     const finalAmount = baseAmount + tip;
@@ -1576,23 +1616,29 @@ router.post("/orders/:id/pay", requireAuth, async (req: any, res) => {
     try {
       const leId = legalEntityId || updatedOrder.legal_entity_id;
       const itemsRow = await db_.query(
-        `SELECT oi.name, oi.quantity, oi.price, oi.total_price, fi.legal_entity_id,
-                fi.vat_rate, fi.uktzed_code
+        `SELECT oi.id, oi.name, oi.quantity, oi.price, oi.total_price, fi.legal_entity_id,
+                fi.vat_rate, fi.uktzed_code, fi.product_code
            FROM fb_order_items oi
            LEFT JOIN fb_items fi ON fi.id = oi.item_id
-          WHERE oi.order_id = $1 AND oi.organization_id = $2
+          WHERE oi.order_id = $1 AND oi.organization_id = $2 AND oi.status <> 'cancelled'
           ORDER BY oi.id`, [orderId, orgId]
       );
       const itemKind = "goods" as const;
-      const fiscalItems = itemsRow.rows.map((item: any) => ({
-        name: item.name || "Позиція",
-        quantity: Number(item.quantity || 1),
-        unitPrice: Number(item.price || 0),
-        amount: Number(item.total_price ?? Number(item.price || 0) * Number(item.quantity || 1)),
-        taxCode: item.vat_rate !== undefined && item.vat_rate !== null ? String(item.vat_rate) : undefined,
-        productCode: item.uktzed_code || undefined,
-        legalEntityId: item.legal_entity_id || leId || undefined,
-      }));
+      const exciseByLine = new Map((excise?.lines ?? []).map(line => [line.orderItemId, line]));
+      const fiscalItems: any[] = itemsRow.rows.map((item: any) => {
+        const exciseLine = exciseByLine.get(Number(item.id));
+        return {
+          name: item.name || "Позиція",
+          quantity: Number(item.quantity || 1),
+          unitPrice: Number(item.price || 0),
+          amount: Number(item.total_price ?? Number(item.price || 0) * Number(item.quantity || 1)),
+          taxCode: item.vat_rate !== undefined && item.vat_rate !== null ? String(item.vat_rate) : undefined,
+          productCode: item.product_code || undefined,
+          uktzed: exciseLine?.uktzed || item.uktzed_code || undefined,
+          exciseLabels: exciseLine?.labels.length ? exciseLine.labels : undefined,
+          legalEntityId: item.legal_entity_id || leId || undefined,
+        };
+      });
       if (tip > 0 && leId) {
         fiscalItems.push({
           name: "Сервісний збір",
@@ -1643,6 +1689,12 @@ router.post("/orders/:id/pay", requireAuth, async (req: any, res) => {
         `UPDATE fb_orders SET fiscal_status = 'error', fiscal_data = $1 WHERE id = $2 AND organization_id = $3`,
         [JSON.stringify({ error: fiscalErr.message }), orderId, orgId]
       );
+    }
+
+    // ── Акцизні марки: пляшки, продані цілими, позначаються проданими ────────
+    if (excise?.lines.length) {
+      try { await commitOrderExcise(db_, orgId, orderId, excise, req.user?.userId); }
+      catch (exciseErr: any) { req.log?.warn?.({ err: exciseErr }, "excise commit failed"); }
     }
 
     // ── Конвертація одиниць: рецепт → базова одиниця складу ─────────────────

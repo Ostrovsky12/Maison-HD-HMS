@@ -3,11 +3,41 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../lib/auth.js";
 import { openai } from "@workspace/integrations-openai-ai-server";
+import { ensureExciseSchema, isExciseUktzed, normalizeUktzed, parseExciseStamp, upsertStamp } from "../lib/excise.js";
 
 const router = Router();
 router.use(requireAuth);
 const org = (req: any): number => req.user.organizationId;
 const uid = (req: any): number => req.user.userId;
+
+router.use(async (_req, res, next) => {
+  try { await ensureExciseSchema((db as any).$client); next(); }
+  catch (e: any) { res.status(500).json({ error: `Не вдалося підготувати поля УКТЗЕД: ${e.message}` }); }
+});
+
+/**
+ * Excise fields of an ingredient. Alcohol/tobacco must carry a valid УКТЗЕД:
+ * it goes to every receipt line (bottle, portion, cocktail) made from it.
+ */
+function exciseFields(body: any, current?: any): { error?: string; isExcise: boolean; uktzed: string | null; alcoholPct: number | null } {
+  const rawCode = body.uktzed_code !== undefined ? body.uktzed_code : current?.uktzed_code;
+  const uktzed = normalizeUktzed(rawCode);
+  if (rawCode && String(rawCode).trim() && !uktzed) {
+    return { error: "Код УКТЗЕД має містити 4, 6, 8 або 10 цифр (напр. 2208 60 або 2208601100)", isExcise: false, uktzed: null, alcoholPct: null };
+  }
+  const category = body.category !== undefined ? body.category : current?.category;
+  const flag = body.is_excise !== undefined ? body.is_excise === true || body.is_excise === "true" : current?.is_excise === true;
+  const isExcise = flag || category === "Алкоголь" || isExciseUktzed(uktzed);
+  const pctRaw = body.alcohol_volume_pct !== undefined ? body.alcohol_volume_pct : current?.alcohol_volume_pct;
+  const alcoholPct = pctRaw === null || pctRaw === undefined || pctRaw === "" ? null : Number(pctRaw);
+  if (alcoholPct !== null && (!Number.isFinite(alcoholPct) || alcoholPct < 0 || alcoholPct > 100)) {
+    return { error: "Міцність має бути від 0 до 100 %", isExcise, uktzed, alcoholPct: null };
+  }
+  if (isExcise && !uktzed) {
+    return { error: "Для алкоголю й тютюну обов'язковий код УКТЗЕД — він потрапляє у фіскальний чек. Скористайтеся підказкою за назвою або візьміть код із накладної.", isExcise, uktzed, alcoholPct };
+  }
+  return { isExcise, uktzed, alcoholPct };
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // COST ACCOUNTING BRIDGE — автоматичні бухгалтерські проводки для складу
@@ -159,9 +189,13 @@ router.post("/ingredients", async (req, res) => {
   try {
     const { name, unit, category, current_stock, min_stock, cost_per_unit, supplier_id, barcode } = req.body;
     if (!name) return res.status(400).json({ error: "name required" });
+    const excise = exciseFields(req.body);
+    if (excise.error) return res.status(400).json({ error: excise.error, field: "uktzed_code" });
     const r = await db.execute(sql`
-      INSERT INTO fb_ingredients (organization_id, name, unit, category, current_stock, min_stock, cost_per_unit, supplier_id, barcode)
-      VALUES (${org(req)}, ${name}, ${unit || "кг"}, ${category || null}, ${current_stock || 0}, ${min_stock || 0}, ${cost_per_unit || 0}, ${supplier_id || null}, ${barcode || null})
+      INSERT INTO fb_ingredients (organization_id, name, unit, category, current_stock, min_stock, cost_per_unit, supplier_id, barcode,
+        is_excise, uktzed_code, alcohol_volume_pct)
+      VALUES (${org(req)}, ${name}, ${unit || "кг"}, ${category || null}, ${current_stock || 0}, ${min_stock || 0}, ${cost_per_unit || 0}, ${supplier_id || null}, ${barcode || null},
+        ${excise.isExcise}, ${excise.uktzed}, ${excise.alcoholPct})
       RETURNING *
     `);
     res.json({ ingredient: r.rows[0] });
@@ -171,8 +205,18 @@ router.post("/ingredients", async (req, res) => {
 router.patch("/ingredients/:id", async (req, res) => {
   try {
     const { name, unit, category, current_stock, min_stock, cost_per_unit, supplier_id, barcode } = req.body;
+    const [current] = (await db.execute(sql`
+      SELECT category, is_excise, uktzed_code, alcohol_volume_pct FROM fb_ingredients
+       WHERE id = ${parseInt(req.params.id)} AND organization_id = ${org(req)}
+    `)).rows as any[];
+    if (!current) return res.status(404).json({ error: "Not found" });
+    const excise = exciseFields(req.body, current);
+    if (excise.error) return res.status(400).json({ error: excise.error, field: "uktzed_code" });
     const r = await db.execute(sql`
       UPDATE fb_ingredients SET
+        is_excise = ${excise.isExcise},
+        uktzed_code = ${excise.uktzed},
+        alcohol_volume_pct = ${excise.alcoholPct},
         name = COALESCE(${name || null}, name),
         unit = COALESCE(${unit || null}, unit),
         category = COALESCE(${category || null}, category),
@@ -433,7 +477,19 @@ router.put("/receipts/:id/items", async (req, res) => {
       receipt_unit?: string; conversion_factor?: number;
       price_per_unit: number; vat_rate?: number;
       is_new_ingredient?: boolean; match_confidence?: number;
+      item_type?: string; uktzed_code?: string | null; is_excise?: boolean; excise_stamps?: string[];
+      alcohol_volume_pct?: number | null; category?: string | null;
     }> };
+
+    for (const item of items || []) {
+      const code = item.uktzed_code;
+      if (code && String(code).trim() && !normalizeUktzed(code)) {
+        return res.status(400).json({ error: `«${item.name}»: код УКТЗЕД має містити 4, 6, 8 або 10 цифр`, field: "uktzed_code" });
+      }
+      for (const raw of item.excise_stamps || []) {
+        if (!parseExciseStamp(raw)) return res.status(400).json({ error: `«${item.name}»: не схоже на акцизну марку — ${String(raw).slice(0, 40)}` });
+      }
+    }
 
     await db.execute(sql`DELETE FROM fb_stock_receipt_items WHERE receipt_id = ${receiptId}`);
     let total = 0;
@@ -451,10 +507,13 @@ router.put("/receipts/:id/items", async (req, res) => {
 
       // Create new ingredient on save (only for ingredient-type items, not products)
       let ingredientId = item.ingredient_id || null;
+      const lineUktzed = normalizeUktzed(item.uktzed_code);
+      const lineExcise = item.is_excise === true || isExciseUktzed(lineUktzed) || (item.excise_stamps?.length ?? 0) > 0;
       if (itemType === "ingredient" && !ingredientId && item.is_new_ingredient) {
         const created = await db.execute(sql`
-          INSERT INTO fb_ingredients (organization_id, name, unit, cost_per_unit)
-          VALUES (${orgId}, ${item.name}, ${item.unit || "кг"}, ${item.price_per_unit || 0})
+          INSERT INTO fb_ingredients (organization_id, name, unit, cost_per_unit, is_excise, uktzed_code, alcohol_volume_pct, category)
+          VALUES (${orgId}, ${item.name}, ${item.unit || "кг"}, ${item.price_per_unit || 0},
+                  ${lineExcise}, ${lineUktzed}, ${item.alcohol_volume_pct ?? null}, ${item.category || (lineExcise && /^220/.test(lineUktzed || "") ? "Алкоголь" : null)})
           RETURNING id
         `);
         ingredientId = (created.rows[0] as any)?.id || null;
@@ -465,12 +524,14 @@ router.put("/receipts/:id/items", async (req, res) => {
       await db.execute(sql`
         INSERT INTO fb_stock_receipt_items
           (receipt_id, ingredient_id, name, quantity, unit, receipt_unit, conversion_factor,
-           price_per_unit, total_price, vat_rate, vat_amount, is_new_ingredient, match_confidence, item_type)
+           price_per_unit, total_price, vat_rate, vat_amount, is_new_ingredient, match_confidence, item_type,
+           uktzed_code, is_excise, excise_stamps)
         VALUES (${receiptId}, ${ingredientId}, ${item.name}, ${item.quantity},
                 ${item.unit}, ${rcptUnit}, ${conv},
                 ${item.price_per_unit}, ${totalPrice}, ${vatRate}, ${vatAmount},
                 ${itemType === "ingredient" ? (item.is_new_ingredient || false) : false},
-                ${item.match_confidence ?? null}, ${itemType})
+                ${item.match_confidence ?? null}, ${itemType},
+                ${lineUktzed}, ${lineExcise}, ${JSON.stringify((item.excise_stamps || []).map(raw => String(raw).trim()).filter(Boolean))}::jsonb)
       `);
     }
     await db.execute(sql`UPDATE fb_stock_receipts SET total_amount = ${total}, vat_amount = ${vat}, updated_at = NOW() WHERE id = ${receiptId} AND organization_id = ${orgId}`);
@@ -488,7 +549,62 @@ router.post("/receipts/:id/confirm", async (req, res) => {
     if (!receipt) return res.status(404).json({ error: "Not found" });
     if (receipt.status === "confirmed") return res.status(400).json({ error: "Already confirmed" });
 
-    const items = (await db.execute(sql`SELECT * FROM fb_stock_receipt_items WHERE receipt_id = ${receiptId}`)).rows as any[];
+    const items = (await db.execute(sql`
+      SELECT sri.*, i.is_excise AS ing_is_excise, i.uktzed_code AS ing_uktzed, i.category AS ing_category
+        FROM fb_stock_receipt_items sri
+        LEFT JOIN fb_ingredients i ON i.id = sri.ingredient_id
+       WHERE sri.receipt_id = ${receiptId}
+    `)).rows as any[];
+
+    // Alcohol/tobacco cannot be received without УКТЗЕД: the code travels to
+    // every receipt (bottle, portion, cocktail) made from this stock.
+    const missingCode = items.filter(item => {
+      const excise = item.is_excise === true || item.ing_is_excise === true || item.ing_category === "Алкоголь"
+        || isExciseUktzed(normalizeUktzed(item.uktzed_code)) || isExciseUktzed(normalizeUktzed(item.ing_uktzed));
+      return excise && !normalizeUktzed(item.uktzed_code) && !normalizeUktzed(item.ing_uktzed);
+    });
+    if (missingCode.length) {
+      return res.status(400).json({
+        error: `Вкажіть код УКТЗЕД для акцизних позицій: ${missingCode.map(i => `«${i.name}»`).join(", ")}`,
+        code: "UKTZED_REQUIRED",
+        items: missingCode.map(i => ({ id: i.id, name: i.name })),
+      });
+    }
+    for (const item of items) {
+      for (const raw of Array.isArray(item.excise_stamps) ? item.excise_stamps : []) {
+        const parsed = parseExciseStamp(raw);
+        if (!parsed) continue;
+        const { rows: clash } = await db_.query(
+          `SELECT id, ingredient_id FROM fb_excise_stamps WHERE organization_id = $1 AND label = $2`, [orgId, parsed.label]);
+        if (clash[0]?.ingredient_id && item.ingredient_id && Number(clash[0].ingredient_id) !== Number(item.ingredient_id)) {
+          return res.status(409).json({ error: `Марка ${parsed.label} вже облікована за іншим товаром. Перевірте «${item.name}».` });
+        }
+      }
+    }
+    const exciseSummary: { name: string; stamps: number; expected: number | null }[] = [];
+    for (const item of items) {
+      const lineCode = normalizeUktzed(item.uktzed_code);
+      if (item.ingredient_id && (lineCode || item.is_excise)) {
+        await db_.query(
+          `UPDATE fb_ingredients SET
+             uktzed_code = COALESCE(uktzed_code, $3),
+             is_excise = is_excise OR $4,
+             updated_at = NOW()
+           WHERE id = $1 AND organization_id = $2`,
+          [item.ingredient_id, orgId, lineCode, item.is_excise === true || isExciseUktzed(lineCode)]);
+      }
+      const stamps: string[] = Array.isArray(item.excise_stamps) ? item.excise_stamps : [];
+      for (const raw of stamps) {
+        const parsed = parseExciseStamp(raw);
+        if (!parsed) continue;
+        await upsertStamp(db_, orgId, parsed, String(raw), { ingredientId: item.ingredient_id ?? null, receiptId, userId: uid(req) });
+      }
+      if (stamps.length || item.is_excise) {
+        const conv = parseFloat(item.conversion_factor) > 0 ? parseFloat(item.conversion_factor) : 1;
+        const bottles = ["шт", "пляш"].includes(String(item.receipt_unit || item.unit)) ? Math.round(parseFloat(item.quantity)) : null;
+        exciseSummary.push({ name: item.name, stamps: stamps.length, expected: bottles ?? (conv > 1 ? Math.round(parseFloat(item.quantity)) : null) });
+      }
+    }
 
     const summary: any[] = [];
     let totalReceiptAmount = 0;
@@ -547,7 +663,7 @@ router.post("/receipts/:id/confirm", async (req, res) => {
       userId: uid(req),
     });
 
-    res.json({ success: true, summary, acc_entry_id: accEntryId });
+    res.json({ success: true, summary, acc_entry_id: accEntryId, excise: exciseSummary });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
@@ -698,7 +814,10 @@ router.post("/receipts/ai-scan", async (req, res) => {
       "total_price": загальна сума З ПДВ (колонка 'Сума з ПДВ' або 'Разом з ПДВ') — НЕ 'Сума без ПДВ',
       "vat_rate": ставка ПДВ у % (20 якщо не вказано, 0 для звільнених),
       "pack_info": "опис упаковки якщо є, напр. '6×2л' або '10×900г', інакше null",
-      "item_type": "ingredient або product"
+      "item_type": "ingredient або product",
+      "uktzed_code": "код УКТЗЕД (УКТ ЗЕД) з колонки накладної/ТТН, лише цифри, або null",
+      "is_excise": true якщо це алкоголь або тютюн (підакцизний товар), інакше false,
+      "alcohol_volume_pct": міцність у % якщо вказана, інакше null
     }
   ]
 }
@@ -760,6 +879,8 @@ ${ingredientsList || "список порожній"}
     // Server-side fuzzy matching + suggestions (do NOT auto-create here — creation happens on save)
     const processedItems = [];
     for (const item of parsed.items || []) {
+      item.uktzed_code = normalizeUktzed(item.uktzed_code);
+      item.is_excise = item.is_excise === true || isExciseUktzed(item.uktzed_code);
       const isNew = item.is_new_ingredient || !item.ingredient_id;
       if (isNew) {
         item.ingredient_id = null;

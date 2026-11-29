@@ -65,12 +65,14 @@ jobs:
           QR_CONFIRM_DB_TEST: "1"
           SERVIO_INVENTORY_DB_TEST: "1"
           QR_SERVICE_DB_TEST: "1"
+          EXCISE_DB_TEST: "1"
         run: |
           pnpm --filter @workspace/api-server exec vitest run \
             src/tests/booking-drafts.integration.test.ts \
             src/tests/fb-guest-confirmation.integration.test.ts \
             src/tests/servio-inventory.integration.test.ts \
-            src/tests/fb-service-points.integration.test.ts
+            src/tests/fb-service-points.integration.test.ts \
+            src/tests/excise.integration.test.ts
           pnpm --filter @workspace/api-server exec vitest run --config vitest.integration.config.ts
 
       - name: Build API server
