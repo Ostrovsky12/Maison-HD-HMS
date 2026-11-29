@@ -1,7 +1,7 @@
 import iconv from "iconv-lite";
 import { FiscalServerError, DPS_ERROR, type FiscalServerTransport } from "./dps-fiscal-server.js";
 import { documentHash, offlineControlNumber, parseOfflinePackage } from "./prro-offline.js";
-import { MockPrroSigner, unwrapMockSignature } from "./prro-signer.js";
+import { MockPrroSigner, mockIdentity, unwrapMockSignature } from "./prro-signer.js";
 import { decodePrroXml, xmlTag } from "./prro-xml.js";
 import { validateAgainstOfficialDpsXsd } from "./prro-xsd.js";
 
@@ -26,6 +26,20 @@ interface RegisterState {
   documents: Map<number, { fiscalNumber: string; xml: string; docClass: "Check" | "ZRep"; type: string }>;
   lastFiscal?: string;
   lastHash?: string;
+  /** Registration data (form 1-ПРРО / 5-ПРРО) when provisioned. */
+  ownerTin?: string;
+  localNumber?: number;
+  name?: string;
+  /** РНОКПП of cashiers registered for the register; undefined = anyone. */
+  cashiers?: string[];
+}
+
+export interface MockTaxpayer {
+  tin: string;
+  name: string;
+  address?: string;
+  objectName?: string;
+  registers: { fiscalNumber: string; localNumber: number; name?: string; cashiers?: string[] }[];
 }
 
 type Failure = "not_sent" | "unknown_after_commit" | "unknown_before_commit";
@@ -46,7 +60,45 @@ export class MockFiscalServer implements FiscalServerTransport {
   private failures: Failure[] = [];
   readonly received: { path: string; xml?: string }[] = [];
 
+  private taxpayers = new Map<string, MockTaxpayer>();
+  /** Explicitly provisioned taxpayers are never auto-provisioned over. */
+  private explicit = new Set<string>();
+
+  /** Register a taxpayer and its PRRO as DPS would after 1-ПРРО / 5-ПРРО. */
+  provision(taxpayer: MockTaxpayer, options: { auto?: boolean } = {}): void {
+    if (options.auto && this.explicit.has(taxpayer.tin)) return;
+    if (!options.auto) this.explicit.add(taxpayer.tin);
+    const existing = this.taxpayers.get(taxpayer.tin);
+    const registers = new Map((existing?.registers ?? []).map(item => [item.fiscalNumber, item]));
+    for (const item of taxpayer.registers) registers.set(item.fiscalNumber, item);
+    this.taxpayers.set(taxpayer.tin, { ...existing, ...taxpayer, registers: [...registers.values()] });
+    for (const item of taxpayer.registers) {
+      Object.assign(this.register(item.fiscalNumber), {
+        ownerTin: taxpayer.tin, localNumber: item.localNumber, name: item.name, cashiers: item.cashiers,
+      });
+    }
+  }
+
+  isProvisioned(tin: string): boolean {
+    return this.explicit.has(tin);
+  }
+
+  private signerOf(signed?: Buffer) {
+    if (!signed) return null;
+    return mockIdentity(unwrapMockSignature(signed).keyId);
+  }
+
+  private mayUse(state: RegisterState, signer: { drfo?: string; edrpou?: string } | null): boolean {
+    if (!signer || !state.ownerTin) return true;
+    // The FOP himself, or the company seal (a certificate without a personal РНОКПП).
+    if (signer.drfo === state.ownerTin || (!signer.drfo && signer.edrpou === state.ownerTin)) return true;
+    if (!state.cashiers) return true;
+    return !!signer.drfo && state.cashiers.includes(signer.drfo);
+  }
+
   reset(): void {
+    this.taxpayers.clear();
+    this.explicit.clear();
     this.registers.clear();
     this.failures = [];
     this.received.length = 0;
@@ -121,6 +173,13 @@ export class MockFiscalServer implements FiscalServerTransport {
     const xml = decodePrroXml(content);
     this.received.push({ path: "/doc", xml });
     if (xmlTag(xml, "OFFLINE") === "true") this.reject(DPS_ERROR.DocumentValidationError, "Офлайн документи надсилаються пакетом");
+    const target = this.register(xmlTag(xml, "CASHREGISTERNUM") ?? "");
+    if (!this.mayUse(target, mockIdentity(unwrapMockSignature(signed).keyId))) {
+      throw new FiscalServerError("Підписувач не зареєстрований касиром цього ПРРО", "rejected", 403);
+    }
+    if (target.localNumber !== undefined && Number(xmlTag(xml, "CASHDESKNUM")) !== target.localNumber) {
+      this.reject(DPS_ERROR.DocumentValidationError, "Локальний номер ПРРО (CASHDESKNUM) не відповідає реєстрації");
+    }
     const result = await this.registerDocument(xml, false);
     if (failure === "unknown_after_commit") throw new FiscalServerError("Фіскальний сервер недоступний (timeout)", "unknown");
     const isOpen = xmlTag(xml, "DOCTYPE") === "100" && !xml.includes("<ZREP ");
@@ -194,7 +253,29 @@ export class MockFiscalServer implements FiscalServerTransport {
     const request = signed ? JSON.parse(unwrapMockSignature(signed).content.toString("utf8")) : body;
     this.received.push({ path: `/cmd:${request.Command}` });
     if (request.Command === "ServerState") return { UID: request.UID, Timestamp: new Date().toISOString() } as T;
+    const signer = this.signerOf(signed);
+    if (request.Command === "Objects") {
+      if (!signed) this.reject(DPS_ERROR.CryptographyError, "Команда потребує підпису КЕП");
+      const objects = [...this.taxpayers.values()].map(taxpayer => ({
+        taxpayer,
+        registers: taxpayer.registers.filter(item => this.mayUse(this.register(item.fiscalNumber), signer)),
+      })).filter(item => item.registers.length > 0 || item.taxpayer.tin === signer?.edrpou || item.taxpayer.tin === signer?.drfo);
+      if (!objects.length) {
+        throw new FiscalServerError("Сертифікат підписувача не зареєстровано у ДПС для роботи з ПРРО", "rejected", 403);
+      }
+      return {
+        UID: request.UID,
+        TaxObjects: objects.map(({ taxpayer, registers }, index) => ({
+          Id: index + 1, Name: taxpayer.objectName ?? taxpayer.name, Address: taxpayer.address ?? "",
+          Tin: taxpayer.tin, Ipn: "", OrgName: taxpayer.name,
+          TransactionsRegistrars: registers.map(item => ({ NumFiscal: Number(item.fiscalNumber), NumLocal: item.localNumber, Name: item.name ?? "" })),
+        })),
+      } as T;
+    }
     const state = this.register(String(request.NumFiscal));
+    if (!this.mayUse(state, signer)) {
+      throw new FiscalServerError("Підписувач не зареєстрований касиром цього ПРРО", "rejected", 403);
+    }
     if (request.Command === "TransactionsRegistrarState") {
       return {
         UID: request.UID, ShiftState: state.shiftOpen ? 1 : 0, ShiftId: state.shiftId,

@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { 
   Printer, Shield, CheckCircle2, AlertTriangle, 
   ChevronRight, History, Calendar, Lock, RefreshCw,
-  CheckSquare, Building2, FileText
+  CheckSquare, Building2, FileText, KeyRound, XCircle, Info, Trash2
 } from "lucide-react";
 
 // ── API Helper ────────────────────────────────────────────────────────────────
@@ -315,17 +315,23 @@ function RegisterFormDialog({ isOpen, entityId, register, onClose }: { isOpen: b
   );
 }
 
-function OpenShiftDialog({ isOpen, registerId, onClose }: { isOpen: boolean, registerId?: string, onClose: () => void }) {
-  const [signerKeyId, setSignerKeyId] = useState("");
+function OpenShiftDialog({ isOpen, registerId, entityId, onClose }: { isOpen: boolean, registerId?: string, entityId?: string, onClose: () => void }) {
+  const [keyId, setKeyId] = useState("");
   const { toast } = useToast();
   const qc = useQueryClient();
+  const keysQuery = useQuery({
+    queryKey: ["prro-keys", entityId],
+    queryFn: () => apiFetch(`/prro/keys?legalEntityId=${entityId}`),
+    enabled: isOpen && !!entityId,
+  });
+  const keys: any[] = keysQuery.data?.keys || [];
 
   useEffect(() => {
-    if (isOpen) setSignerKeyId("");
+    if (isOpen) setKeyId("");
   }, [isOpen]);
 
   const mut = useMutation({
-    mutationFn: () => apiFetch(`/prro/registers/${registerId}/shifts/open`, { method: "POST", body: JSON.stringify({ signerKeyId }) }),
+    mutationFn: () => apiFetch(`/prro/registers/${registerId}/shifts/open`, { method: "POST", body: JSON.stringify({ keyId: Number(keyId) }) }),
     onSuccess: () => {
       toast({ title: "Зміну відкрито" });
       qc.invalidateQueries({ queryKey: ["accounting-prro-overview"] });
@@ -339,21 +345,234 @@ function OpenShiftDialog({ isOpen, registerId, onClose }: { isOpen: boolean, reg
       <DialogContent>
         <DialogTitle>Відкрити зміну</DialogTitle>
         <DialogDescription>
-          Вкажіть ідентифікатор ключа касира (Signer Key ID).
-          Ми не зберігаємо та не вимагаємо передачі самого закритого ключа чи пароля.
+          Оберіть ключ КЕП касира, яким підписуватимуться чеки цієї зміни.
         </DialogDescription>
         <form onSubmit={(e) => { e.preventDefault(); mut.mutate(); }} className="space-y-4 mt-4">
-           <div>
-             <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block mb-2">Signer Key ID</label>
-             <Input value={signerKeyId} onChange={e=>setSignerKeyId(e.target.value)} required placeholder="Ідентифікатор ключа..." data-testid="input-shift-key" />
-           </div>
+           {keys.length ? (
+             <div className="space-y-2">
+               {keys.map((key: any) => (
+                 <label key={key.id} className={`flex items-start gap-3 rounded-lg border p-3 cursor-pointer ${String(key.id) === keyId ? "border-primary bg-primary/5" : "border-border"}`}>
+                   <input type="radio" name="shift-key" className="mt-1" checked={String(key.id) === keyId} onChange={() => setKeyId(String(key.id))} data-testid={`radio-shift-key-${key.id}`} />
+                   <div className="text-sm">
+                     <div className="font-medium flex items-center gap-2">{key.label} <KeyStatusBadge status={key.status} /></div>
+                     <div className="text-xs text-muted-foreground">{key.subjectName || "—"}{key.drfo ? ` • РНОКПП ${key.drfo}` : ""}</div>
+                   </div>
+                 </label>
+               ))}
+             </div>
+           ) : (
+             <p className="text-sm text-muted-foreground">{keysQuery.isLoading ? "Завантаження ключів..." : "Для цієї юрособи не завантажено ключів КЕП. Додайте ключ касира в блоці «Ключі КЕП»."}</p>
+           )}
            <div className="flex justify-end gap-2 pt-4 border-t">
              <Button type="button" variant="outline" onClick={onClose}>Скасувати</Button>
-             <Button type="submit" disabled={mut.isPending || !signerKeyId} className="bg-green-600 hover:bg-green-700 text-white">{mut.isPending ? "Відкриття..." : "Відкрити зміну"}</Button>
+             <Button type="submit" disabled={mut.isPending || !keyId} className="bg-green-600 hover:bg-green-700 text-white">{mut.isPending ? "Відкриття..." : "Відкрити зміну"}</Button>
            </div>
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+const KEY_STATUS: Record<string, { label: string, className: string }> = {
+  ok: { label: "Перевірено", className: "bg-green-50 text-green-700 border-green-200 dark:bg-green-500/10 dark:text-green-400" },
+  warning: { label: "Є зауваження", className: "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-400" },
+  error: { label: "Помилка", className: "bg-red-50 text-red-700 border-red-200 dark:bg-red-500/10 dark:text-red-400" },
+  unchecked: { label: "Не перевірено", className: "bg-muted text-muted-foreground" },
+};
+
+function KeyStatusBadge({ status }: { status?: string }) {
+  const value = KEY_STATUS[status || "unchecked"] || KEY_STATUS.unchecked;
+  return <Badge variant="outline" className={`text-[10px] font-medium ${value.className}`}>{value.label}</Badge>;
+}
+
+function CheckItems({ items }: { items?: any[] }) {
+  if (!items?.length) return null;
+  const icon = (level: string) => level === "ok" ? <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0 mt-0.5" />
+    : level === "error" ? <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+    : level === "warning" ? <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+    : <Info className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />;
+  return (
+    <ul className="space-y-1.5" data-testid="check-items">
+      {items.map((item: any, index: number) => (
+        <li key={index} className="flex gap-2 text-sm">{icon(item.level)}<span>{item.message}</span></li>
+      ))}
+    </ul>
+  );
+}
+
+const fileToBase64 = (file: File) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result).split(",").pop() || "");
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(file);
+});
+
+function KeyUploadDialog({ isOpen, entityId, onClose, onChecked }: { isOpen: boolean, entityId?: string, onClose: () => void, onChecked: (result: any) => void }) {
+  const [label, setLabel] = useState("");
+  const [role, setRole] = useState<"cashier" | "seal">("cashier");
+  const [password, setPassword] = useState("");
+  const [keyFile, setKeyFile] = useState<File | null>(null);
+  const [certFiles, setCertFiles] = useState<File[]>([]);
+  const { toast } = useToast();
+  const qc = useQueryClient();
+
+  useEffect(() => {
+    if (isOpen) { setLabel(""); setRole("cashier"); setPassword(""); setKeyFile(null); setCertFiles([]); }
+  }, [isOpen]);
+
+  const mut = useMutation({
+    mutationFn: async () => {
+      if (!keyFile) throw new Error("Оберіть файл ключа");
+      const keyBase64 = await fileToBase64(keyFile);
+      const certificatesBase64 = await Promise.all(certFiles.map(fileToBase64));
+      return apiFetch("/prro/keys", {
+        method: "POST",
+        body: JSON.stringify({ legalEntityId: Number(entityId), label, role, password, keyBase64, keyFileName: keyFile.name, certificatesBase64 }),
+      });
+    },
+    onSuccess: (data: any) => {
+      qc.invalidateQueries({ queryKey: ["prro-keys"] });
+      qc.invalidateQueries({ queryKey: ["accounting-prro-overview"] });
+      onChecked({ title: `Ключ «${data.key.label}» додано`, ...data.result });
+      onClose();
+    },
+    onError: (e: any) => toast({ title: "Ключ не додано", description: e.message, variant: "destructive" })
+  });
+
+  return (
+    <Dialog open={isOpen} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <DialogTitle>Додати ключ КЕП</DialogTitle>
+        <DialogDescription>
+          Файл ключа і пароль зберігаються зашифрованими та використовуються лише для підпису фіскальних документів.
+          Після збереження ключ буде перевірено в ДПС.
+        </DialogDescription>
+        <form onSubmit={(e) => { e.preventDefault(); mut.mutate(); }} className="space-y-4 mt-2">
+          <div>
+            <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block mb-2">Назва</label>
+            <Input value={label} onChange={e => setLabel(e.target.value)} required placeholder="Напр., Касир Олена" data-testid="input-key-label" />
+          </div>
+          <div className="flex gap-4 text-sm">
+            <label className="flex items-center gap-2"><input type="radio" checked={role === "cashier"} onChange={() => setRole("cashier")} data-testid="radio-key-cashier" /> Ключ касира</label>
+            <label className="flex items-center gap-2"><input type="radio" checked={role === "seal"} onChange={() => setRole("seal")} data-testid="radio-key-seal" /> Печатка юрособи</label>
+          </div>
+          <div>
+            <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block mb-2">Файл ключа (Key-6.dat, .jks, .pfx, .zs2)</label>
+            <Input type="file" onChange={e => setKeyFile(e.target.files?.[0] || null)} required data-testid="input-key-file" />
+          </div>
+          <div>
+            <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block mb-2">Пароль до ключа</label>
+            <Input type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)} required data-testid="input-key-password" />
+          </div>
+          <div>
+            <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block mb-2">Сертифікати (.cer), якщо їх немає у файлі ключа</label>
+            <Input type="file" multiple accept=".cer,.crt,.pem,.der" onChange={e => setCertFiles(Array.from(e.target.files || []))} data-testid="input-key-certs" />
+          </div>
+          <div className="flex justify-end gap-2 pt-4 border-t">
+            <Button type="button" variant="outline" onClick={onClose}>Скасувати</Button>
+            <Button type="submit" disabled={mut.isPending} className="bg-primary hover:bg-primary/90">{mut.isPending ? "Перевірка..." : "Зберегти і перевірити"}</Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function CheckResultDialog({ result, onClose }: { result: any | null, onClose: () => void }) {
+  return (
+    <Dialog open={!!result} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-xl">
+        <DialogTitle className="flex items-center gap-2">{result?.title || "Результат перевірки"} <KeyStatusBadge status={result?.status} /></DialogTitle>
+        <DialogDescription className="sr-only">Результат перевірки ключів КЕП і даних ПРРО в ДПС.</DialogDescription>
+        <div className="space-y-4 mt-2 max-h-[60vh] overflow-y-auto">
+          <CheckItems items={result?.items} />
+          {result?.keys?.map((key: any) => (
+            <div key={key.id} className="border-t pt-3">
+              <div className="font-medium text-sm mb-2 flex items-center gap-2">{key.label} <KeyStatusBadge status={key.status} /></div>
+              <CheckItems items={key.result?.items} />
+            </div>
+          ))}
+        </div>
+        <div className="flex justify-end pt-4 border-t"><Button onClick={onClose}>Закрити</Button></div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function KeysPanel({ entity }: { entity: any }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [result, setResult] = useState<any | null>(null);
+  const { data } = useQuery({
+    queryKey: ["prro-keys", String(entity.id)],
+    queryFn: () => apiFetch(`/prro/keys?legalEntityId=${entity.id}`),
+  });
+  const keys: any[] = data?.keys || [];
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["prro-keys"] });
+    qc.invalidateQueries({ queryKey: ["accounting-prro-overview"] });
+  };
+
+  const entityCheck = useMutation({
+    mutationFn: () => apiFetch(`/prro/legal-entities/${entity.id}/dps-check`, { method: "POST", body: "{}" }),
+    onSuccess: (data: any) => { refresh(); setResult({ title: `Перевірка в ДПС: ${entity.name}`, ...data }); },
+    onError: (e: any) => toast({ title: "Помилка синхронізації", description: e.message, variant: "destructive" })
+  });
+  const keyCheck = useMutation({
+    mutationFn: (id: number) => apiFetch(`/prro/keys/${id}/check`, { method: "POST", body: "{}" }),
+    onSuccess: (data: any) => { refresh(); setResult({ title: `Ключ «${data.key.label}»`, ...data.result }); },
+    onError: (e: any) => toast({ title: "Помилка перевірки", description: e.message, variant: "destructive" })
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => apiFetch(`/prro/keys/${id}`, { method: "DELETE" }),
+    onSuccess: () => { refresh(); toast({ title: "Ключ видалено" }); },
+    onError: (e: any) => toast({ title: "Ключ не видалено", description: e.message, variant: "destructive" })
+  });
+
+  return (
+    <div className="border-t border-border px-5 py-4" data-testid={`keys-entity-${entity.id}`}>
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2 text-sm font-medium"><KeyRound className="w-4 h-4 text-primary" /> Ключі КЕП</div>
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => entityCheck.mutate()} disabled={entityCheck.isPending || !keys.length} data-testid={`btn-dps-check-${entity.id}`}>
+            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${entityCheck.isPending ? "animate-spin" : ""}`} /> Перевірити в ДПС
+          </Button>
+          <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setUploadOpen(true)} data-testid={`btn-add-key-${entity.id}`}>Додати ключ</Button>
+        </div>
+      </div>
+      {keys.length ? (
+        <div className="divide-y divide-border border border-border rounded-lg">
+          {keys.map((key: any) => (
+            <div key={key.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 text-sm" data-testid={`row-key-${key.id}`}>
+              <div>
+                <div className="font-medium flex items-center gap-2">
+                  {key.label}
+                  <span className="text-xs text-muted-foreground font-normal">{key.role === "seal" ? "печатка" : "касир"}</span>
+                  <KeyStatusBadge status={key.status} />
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {key.subjectName || "—"}{key.drfo ? ` • РНОКПП ${key.drfo}` : ""}{key.edrpou ? ` • ЄДРПОУ ${key.edrpou}` : ""}
+                  {key.validTo ? ` • чинний до ${new Date(key.validTo).toLocaleDateString("uk-UA")}` : ""}
+                  {key.checkedAt ? ` • перевірено ${fDate(key.checkedAt)}` : ""}
+                </div>
+              </div>
+              <div className="flex gap-1.5">
+                {key.checkResult?.items?.length ? (
+                  <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => setResult({ title: `Ключ «${key.label}»`, ...key.checkResult })}>Деталі</Button>
+                ) : null}
+                <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => keyCheck.mutate(key.id)} disabled={keyCheck.isPending} data-testid={`btn-check-key-${key.id}`}>Перевірити</Button>
+                <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive" onClick={() => remove.mutate(key.id)} disabled={remove.isPending} aria-label="Видалити ключ" data-testid={`btn-delete-key-${key.id}`}><Trash2 className="w-4 h-4" /></Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="text-sm text-muted-foreground">Ключі ще не додано. Завантажте ключ касира (і за потреби печатку юрособи), щоб відкривати зміни.</p>
+      )}
+      <KeyUploadDialog isOpen={uploadOpen} entityId={String(entity.id)} onClose={() => setUploadOpen(false)} onChecked={setResult} />
+      <CheckResultDialog result={result} onClose={() => setResult(null)} />
+    </div>
   );
 }
 
@@ -397,7 +616,7 @@ function OverviewTab() {
   const { toast } = useToast();
 
   const [registerForm, setRegisterForm] = useState<{ isOpen: boolean, entityId?: string, register?: any }>({ isOpen: false });
-  const [shiftForm, setShiftForm] = useState<{ isOpen: boolean, registerId?: string }>({ isOpen: false });
+  const [shiftForm, setShiftForm] = useState<{ isOpen: boolean, registerId?: string, entityId?: string }>({ isOpen: false });
   const [closeShiftConfirm, setCloseShiftConfirm] = useState<{ isOpen: boolean, registerId?: string, shiftId?: string }>({ isOpen: false });
 
   const retryMut = useMutation({
@@ -579,7 +798,7 @@ function OverviewTab() {
                               <Button variant="destructive" size="sm" className="h-8 text-xs px-2.5" onClick={() => setCloseShiftConfirm({ isOpen: true, registerId: reg.id, shiftId: reg.activeShift.id })} data-testid={`btn-close-reg-${reg.id}`}>Z-звіт (Закрити)</Button>
                             </>
                           ) : (
-                            <Button variant="outline" size="sm" className="h-8 text-xs px-2.5 bg-green-50 text-green-700 border-green-200 hover:bg-green-100 hover:text-green-800 dark:bg-green-500/10 dark:text-green-400 dark:border-green-500/20 dark:hover:bg-green-500/20" onClick={() => setShiftForm({ isOpen: true, registerId: reg.id })} data-testid={`btn-open-reg-${reg.id}`}>Відкрити зміну</Button>
+                            <Button variant="outline" size="sm" className="h-8 text-xs px-2.5 bg-green-50 text-green-700 border-green-200 hover:bg-green-100 hover:text-green-800 dark:bg-green-500/10 dark:text-green-400 dark:border-green-500/20 dark:hover:bg-green-500/20" onClick={() => setShiftForm({ isOpen: true, registerId: reg.id, entityId: String(ent.id) })} data-testid={`btn-open-reg-${reg.id}`}>Відкрити зміну</Button>
                           )}
                         </div>
                       </td>
@@ -591,10 +810,11 @@ function OverviewTab() {
                <div className="p-8 text-center text-muted-foreground text-sm">Немає підключених кас для цієї юридичної особи</div>
             )}
           </div>
+          <KeysPanel entity={ent} />
         </div>
       ))}
       <RegisterFormDialog isOpen={registerForm.isOpen} entityId={registerForm.entityId} register={registerForm.register} onClose={() => setRegisterForm({ isOpen: false })} />
-      <OpenShiftDialog isOpen={shiftForm.isOpen} registerId={shiftForm.registerId} onClose={() => setShiftForm({ isOpen: false })} />
+      <OpenShiftDialog isOpen={shiftForm.isOpen} registerId={shiftForm.registerId} entityId={shiftForm.entityId} onClose={() => setShiftForm({ isOpen: false })} />
       <CloseShiftDialog isOpen={closeShiftConfirm.isOpen} registerId={closeShiftConfirm.registerId} shiftId={closeShiftConfirm.shiftId} onClose={() => setCloseShiftConfirm({ isOpen: false })} />
     </div>
   );
