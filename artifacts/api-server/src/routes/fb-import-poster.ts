@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { ensureKitchenSchema, recalcRecipe } from "../lib/kitchen.js";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../lib/auth.js";
@@ -426,9 +427,10 @@ router.post("/execute", async (req, res) => {
         // Create/update recipe card if requested and has ingredients
         const ingList = Array.isArray(d.ingredients) ? d.ingredients : [];
         if (options.import_recipes && ingList.length > 0 && itemId) {
+          await ensureKitchenSchema((db as any).$client);
           // Check if recipe card already exists for this item
           const existingCard = (await db.execute(sql`
-            SELECT id FROM fb_recipe_cards WHERE menu_item_id = ${itemId} AND is_active = true LIMIT 1
+            SELECT id FROM fb_recipe_cards WHERE menu_item_id = ${itemId} AND organization_id = ${orgId} AND is_active = true LIMIT 1
           `)).rows[0] as any;
 
           let cardId: number;
@@ -445,8 +447,7 @@ router.post("/execute", async (req, res) => {
             cardId = (rc.rows[0] as any).id;
           }
 
-          // Insert recipe items
-          let totalCost = 0;
+          // Insert recipe items (Poster «loss» is the cold-processing loss)
           for (const ri of ingList) {
             const postIngId = String(ri.ingredient_id ?? ri.id ?? "");
             const hmsIngId = posterIngToHmsId[postIngId];
@@ -457,23 +458,15 @@ router.post("/execute", async (req, res) => {
             const net = lossPct > 0 ? gross * (1 - lossPct / 100) : gross;
             const unit = normaliseUnit(ri.unit);
 
-            // Get cost for this ingredient
-            const ingCostR = (await db.execute(sql`SELECT cost_per_unit FROM fb_ingredients WHERE id = ${hmsIngId}`)).rows[0] as any;
-            const ingCost = ingCostR ? Number(ingCostR.cost_per_unit) : 0;
-            totalCost += ingCost * net;
-
             await db.execute(sql`
-              INSERT INTO fb_recipe_card_items (recipe_id, ingredient_id, gross_quantity, net_quantity, unit, loss_pct)
-              VALUES (${cardId}, ${hmsIngId}, ${gross}, ${net}, ${unit}, ${lossPct})
+              INSERT INTO fb_recipe_card_items (recipe_id, ingredient_id, gross_quantity, net_quantity, output_quantity, unit, loss_pct, cold_loss_pct, hot_loss_pct)
+              VALUES (${cardId}, ${hmsIngId}, ${gross}, ${net}, ${net}, ${unit}, ${lossPct}, ${lossPct}, 0)
             `);
             stats.recipes_linked++;
           }
 
-          // Update recipe cost
-          await db.execute(sql`UPDATE fb_recipe_cards SET cost_per_portion = ${totalCost}, updated_at = NOW() WHERE id = ${cardId}`);
-
-          // Update item cost_price
-          await db.execute(sql`UPDATE fb_items SET cost_price = ${totalCost}, updated_at = NOW() WHERE id = ${itemId}`);
+          // Cost from BRUTTO, with unit conversion and division by the yield → card and menu item.
+          await recalcRecipe((db as any).$client, orgId, cardId);
         }
       }
     }

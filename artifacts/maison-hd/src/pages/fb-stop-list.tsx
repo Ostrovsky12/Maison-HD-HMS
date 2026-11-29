@@ -5,7 +5,20 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { XCircle, Search, Plus, Trash2, Loader2, AlertTriangle, RefreshCw, ChevronRight } from "lucide-react";
+import { Label } from "@/components/ui/label";
+import { XCircle, Search, Plus, Trash2, Loader2, AlertTriangle, RefreshCw, Clock, Hash, Bot } from "lucide-react";
+import { CostingSettingsDialog } from "@/components/kitchen/costing-settings-dialog";
+
+const SOURCE_UA: Record<string, { label: string; cls: string }> = {
+  manual: { label: "вручну", cls: "bg-gray-100 text-gray-600" },
+  auto: { label: "авто: немає продуктів", cls: "bg-amber-100 text-amber-700" },
+  limit: { label: "закінчився ліміт", cls: "bg-blue-100 text-blue-700" },
+  haccp: { label: "HACCP: бракераж", cls: "bg-red-100 text-red-700" },
+};
+
+/** End of today in local time (auto release at closing). */
+function endOfDay() { const d = new Date(); d.setHours(23, 59, 0, 0); return d; }
+function toLocalInput(d: Date) { const p = (n: number) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; }
 
 const API_APPS = "/api/fb/apps";
 const API_FB = "/api/fb";
@@ -33,10 +46,47 @@ export default function FbStopList() {
   const [pickerCat, setPickerCat] = useState<number | null>(null);
   const { toast } = useToast();
   const qc = useQueryClient();
+  const [stopFor, setStopFor] = useState<any>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const { data: stopData, isLoading } = useQuery({
     queryKey: ["fb-stop-list"],
     queryFn: () => apiFetch(`${API_APPS}/stop-list`),
+    refetchInterval: 30_000,
+  });
+  const limited: any[] = stopData?.limited || [];
+
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: ["fb-stop-list"] });
+    qc.invalidateQueries({ queryKey: ["fb-items-all"] });
+  };
+
+  const submitStop = async () => {
+    if (!stopFor) return;
+    try {
+      if (stopFor.mode === "limit") {
+        await apiFetch(`${API_APPS}/stop-list/limit`, { method: "POST", body: JSON.stringify({ item_id: stopFor.item.id, portions: stopFor.portions === "" ? null : Number(stopFor.portions) }) });
+        toast({ title: `«${stopFor.item.name}»: ліміт ${stopFor.portions} порцій` });
+      } else {
+        await apiFetch(`${API_APPS}/stop-list/toggle`, { method: "POST", body: JSON.stringify({
+          item_id: stopFor.item.id, in_stop_list: true, reason: stopFor.reason || null,
+          until: stopFor.until ? new Date(stopFor.until).toISOString() : null,
+        }) });
+        toast({ title: `«${stopFor.item.name}» у стоп-листі` });
+      }
+      setStopFor(null); setPickerOpen(false);
+      invalidate();
+    } catch (e: any) { toast({ title: "Помилка", description: e.message, variant: "destructive" }); }
+  };
+
+  const refreshAuto = useMutation({
+    mutationFn: () => apiFetch(`${API_APPS}/stop-list/refresh-auto`, { method: "POST" }),
+    onSuccess: (d: any) => {
+      invalidate();
+      if (!d.enabled) toast({ title: "Автоматичний стоп-лист вимкнено", description: "Увімкніть його в налаштуваннях обліку." });
+      else toast({ title: `Перевірено залишки: на стоп ${d.stopped.length}, знято ${d.released.length}` });
+    },
+    onError: (e: any) => toast({ title: "Помилка", description: e.message, variant: "destructive" }),
   });
 
   const { data: itemsData } = useQuery({
@@ -81,9 +131,7 @@ export default function FbStopList() {
     onError: (e: any) => toast({ title: "Помилка", description: e.message, variant: "destructive" }),
   });
 
-  const addToStop = (item: any) => {
-    toggle.mutate({ item_id: item.id, in_stop_list: true });
-  };
+  const addToStop = (item: any) => setStopFor({ item, mode: "stop", reason: "", until: "", portions: "" });
 
   return (
     <AppLayout>
@@ -98,6 +146,14 @@ export default function FbStopList() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => setSettingsOpen(true)} title="Автоматичний стоп-лист за залишками">
+              <Bot className="w-4 h-4 mr-1" /> Авто: {stopData?.auto_stop_list ? "увімк." : "вимк."}
+            </Button>
+            {stopData?.auto_stop_list && (
+              <Button variant="outline" size="sm" onClick={() => refreshAuto.mutate()} disabled={refreshAuto.isPending}>
+                {refreshAuto.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : <RefreshCw className="w-4 h-4 mr-1" />} Перевірити залишки
+              </Button>
+            )}
             {stopItems.length > 0 && (
               <Button variant="outline" size="sm" onClick={() => clearAll.mutate()} disabled={clearAll.isPending}>
                 {clearAll.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : <RefreshCw className="w-4 h-4 mr-1" />}
@@ -145,10 +201,18 @@ export default function FbStopList() {
                         </div>
                       )}
                       <div className="flex-1 min-w-0">
-                        <div className="font-medium text-sm truncate">{it.name}</div>
-                        {it.category_name && (
-                          <div className="text-xs text-muted-foreground">{it.category_name}</div>
-                        )}
+                        <div className="font-medium text-sm truncate flex items-center gap-1.5">
+                          {it.name}
+                          {it.stop_source && SOURCE_UA[it.stop_source] && (
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded font-normal ${SOURCE_UA[it.stop_source].cls}`}>{SOURCE_UA[it.stop_source].label}</span>
+                          )}
+                        </div>
+                        <div className="text-xs text-muted-foreground truncate">
+                          {[it.category_name, it.stop_reason,
+                            it.stop_until ? `до ${new Date(it.stop_until).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : null,
+                            it.stopped_by_name, it.stopped_at ? new Date(it.stopped_at).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" }) : null,
+                          ].filter(Boolean).join(" · ")}
+                        </div>
                       </div>
                       {it.price && (
                         <span className="text-xs font-mono text-muted-foreground shrink-0">
@@ -169,8 +233,84 @@ export default function FbStopList() {
               </div>
             )}
           </div>
+
+          {limited.length > 0 && (
+            <div className="border rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b bg-blue-50 flex items-center gap-2">
+                <Hash className="w-4 h-4 text-blue-600" />
+                <span className="font-semibold text-sm text-blue-800">Обмежена кількість порцій</span>
+              </div>
+              <div className="divide-y">
+                {limited.map((it: any) => (
+                  <div key={it.id} className="flex items-center gap-3 px-4 py-2.5">
+                    <span className="flex-1 text-sm">{it.name}</span>
+                    <span className="text-sm font-semibold">{it.portions_left} пор.</span>
+                    <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setStopFor({ item: it, mode: "limit", portions: String(it.portions_left), reason: "", until: "" })}>змінити</button>
+                    <button className="text-xs text-red-500 hover:text-red-700" onClick={async () => {
+                      try { await apiFetch(`${API_APPS}/stop-list/limit`, { method: "POST", body: JSON.stringify({ item_id: it.id, portions: null }) }); invalidate(); }
+                      catch (e: any) { toast({ title: "Помилка", description: e.message, variant: "destructive" }); }
+                    }}>зняти ліміт</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Страва у стоп-листі не додається в замовлення на касі й зникає з гостьового меню. Ліміт порцій зменшується з кожним продажем і на нулі ставить страву на стоп.
+          </p>
         </div>
       </div>
+
+      <CostingSettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} toast={toast} onSaved={() => invalidate()} />
+
+      <Dialog open={!!stopFor} onOpenChange={v => { if (!v) setStopFor(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>{stopFor?.item?.name}</DialogTitle></DialogHeader>
+          {stopFor && (
+            <div className="space-y-3">
+              <div className="flex rounded-lg bg-muted p-1 text-sm">
+                {[["stop", "На стоп"], ["limit", "Ліміт порцій"]].map(([k, l]) => (
+                  <button key={k} onClick={() => setStopFor({ ...stopFor, mode: k })} className={`flex-1 rounded-md py-1 ${stopFor.mode === k ? "bg-background shadow-sm font-medium" : "text-muted-foreground"}`}>{l}</button>
+                ))}
+              </div>
+              {stopFor.mode === "stop" ? (
+                <>
+                  <div>
+                    <Label className="text-xs">Причина</Label>
+                    <Input value={stopFor.reason} onChange={e => setStopFor({ ...stopFor, reason: e.target.value })} placeholder="Закінчився лосось" />
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {["Закінчились продукти", "Не пройшло бракераж", "Обладнання не працює"].map(r => (
+                        <button key={r} onClick={() => setStopFor({ ...stopFor, reason: r })} className="text-[11px] px-2 py-0.5 rounded-full bg-muted hover:bg-muted/70">{r}</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <Label className="text-xs flex items-center gap-1"><Clock className="w-3 h-3" /> Зняти автоматично</Label>
+                    <div className="flex gap-1 mb-1">
+                      <button onClick={() => setStopFor({ ...stopFor, until: "" })} className={`text-[11px] px-2 py-0.5 rounded-full ${!stopFor.until ? "bg-primary text-primary-foreground" : "bg-muted"}`}>вручну</button>
+                      <button onClick={() => setStopFor({ ...stopFor, until: toLocalInput(new Date(Date.now() + 3600_000)) })} className="text-[11px] px-2 py-0.5 rounded-full bg-muted">через годину</button>
+                      <button onClick={() => setStopFor({ ...stopFor, until: toLocalInput(endOfDay()) })} className="text-[11px] px-2 py-0.5 rounded-full bg-muted">в кінці дня</button>
+                    </div>
+                    <Input type="datetime-local" value={stopFor.until} onChange={e => setStopFor({ ...stopFor, until: e.target.value })} />
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <Label className="text-xs">Скільки порцій ще можна продати</Label>
+                  <Input type="number" min="0" value={stopFor.portions} onChange={e => setStopFor({ ...stopFor, portions: e.target.value })} placeholder="5" autoFocus />
+                  <p className="text-[11px] text-muted-foreground mt-1">Після останньої порції страва стане на стоп сама.</p>
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <Button variant="outline" onClick={() => setStopFor(null)}>Скасувати</Button>
+                <Button onClick={submitStop} variant={stopFor.mode === "stop" ? "destructive" : "default"} disabled={stopFor.mode === "limit" && stopFor.portions === ""}>
+                  {stopFor.mode === "stop" ? "Поставити на стоп" : "Зберегти ліміт"}
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Visual Item Picker */}
       <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>

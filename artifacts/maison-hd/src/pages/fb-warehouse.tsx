@@ -30,6 +30,11 @@ import { StampScanner } from "@/components/excise/stamp-scanner";
 import { OpenBottlesPanel } from "@/components/excise/open-bottles-panel";
 import { formatUktzed, isValidUktzed } from "@/components/excise/excise-api";
 import { Switch } from "@/components/ui/switch";
+import { RecipePrintDialog } from "@/components/kitchen/recipe-print";
+import { CostingSettingsDialog } from "@/components/kitchen/costing-settings-dialog";
+import { BatchesPanel } from "@/components/kitchen/batches-panel";
+import { ReceiptLineQuality } from "@/components/kitchen/receipt-line-quality";
+import { kFetch, processLine, money as fmtMoney } from "@/components/kitchen/kitchen-api";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "");
 const API_BASE = BASE.replace("/maison-hd", "") + "/api";
@@ -142,9 +147,13 @@ export default function FbWarehousePage() {
   });
   const { toast } = useToast();
   const [, navigate] = useLocation();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [vatToday, setVatToday] = useState<boolean | null>(null);
+  useEffect(() => { kFetch("/fb/warehouse/costing-settings").then(r => r.ok && setVatToday(!!r.data.vat_payer_today)); }, []);
 
   return (
     <AppLayout>
+      <CostingSettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} toast={toast} onSaved={(_, v) => setVatToday(v)} />
       <div className="flex flex-col h-full">
         {/* Header */}
         <div className="flex items-center gap-3 px-6 py-4 border-b bg-white">
@@ -156,6 +165,9 @@ export default function FbWarehousePage() {
             <h1 className="text-xl font-bold text-gray-900">F&B Склад</h1>
             <p className="text-xs text-gray-500">Інгредієнти · Постачальники · Накладні · Тех. Карти · Списання</p>
           </div>
+          <button onClick={() => setSettingsOpen(true)} className="ml-auto flex items-center gap-1.5 text-xs border rounded-md px-2.5 py-1.5 text-gray-600 hover:bg-gray-50" title="Облік собівартості та ПДВ">
+            <Calculator size={13} /> {vatToday === null ? "Облік" : vatToday ? "Платник ПДВ" : "Неплатник ПДВ"}
+          </button>
         </div>
 
         {/* Tabs */}
@@ -326,6 +338,7 @@ function StockTab({ toast }: { toast: any }) {
           </table>
         </div>
       </Card>
+      <BatchesPanel toast={toast} />
     </div>
   );
 }
@@ -433,7 +446,7 @@ function IngredientsTab({ toast }: { toast: any }) {
                   </td>
                   <td className="px-4 py-3 text-gray-500">{ing.category || "—"}</td>
                   <td className="px-4 py-3 text-right">
-                    <span className={parseFloat(ing.current_stock) <= parseFloat(ing.min_stock) && parseFloat(ing.current_stock) > 0 ? "text-orange-600 font-medium" : parseFloat(ing.current_stock) === 0 ? "text-red-600 font-medium" : "text-gray-900"}>
+                    <span className={parseFloat(ing.current_stock) <= parseFloat(ing.min_stock) && parseFloat(ing.current_stock) > 0 ? "text-orange-600 font-medium" : parseFloat(ing.current_stock) <= 0 ? "text-red-600 font-medium" : "text-gray-900"}>
                       {parseFloat(ing.current_stock || 0).toLocaleString("uk-UA", { maximumFractionDigits: 3 })} {ing.unit}
                     </span>
                   </td>
@@ -496,6 +509,38 @@ function IngredientsTab({ toast }: { toast: any }) {
                 </Select>
               </div>
               <div><Label>Штрих-код</Label><Input value={modal.barcode || ""} onChange={e => setModal((m: any) => ({ ...m, barcode: e.target.value }))} placeholder="Необов'язково" /></div>
+              <div className="rounded-lg border p-3 space-y-2">
+                <div className="text-sm font-medium">Норми втрат і зберігання</div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div><Label className="text-xs">Холодна обробка, %</Label><Input type="number" min="0" max="99" step="0.1" value={modal.cold_loss_pct ?? ""} onChange={e => setModal((m: any) => ({ ...m, cold_loss_pct: e.target.value }))} placeholder="Картопля 25" /></div>
+                  <div><Label className="text-xs">Теплова обробка, %</Label><Input type="number" min="0" max="99" step="0.1" value={modal.hot_loss_pct ?? ""} onChange={e => setModal((m: any) => ({ ...m, hot_loss_pct: e.target.value }))} placeholder="Смаження 30" /></div>
+                </div>
+                {(() => {
+                  const seas: any[] = Array.isArray(modal.seasonal_losses) ? modal.seasonal_losses : [];
+                  const set = (i: number, patch: any) => setModal((m: any) => ({ ...m, seasonal_losses: seas.map((x, j) => j === i ? { ...x, ...patch } : x) }));
+                  return (
+                    <div className="space-y-1">
+                      {seas.map((x, i) => (
+                        <div key={i} className="flex items-center gap-1.5 text-xs">
+                          <span className="text-gray-500">з</span><Input value={x.from} onChange={e => set(i, { from: e.target.value })} placeholder="09-01" className="h-7 w-16 text-xs" />
+                          <span className="text-gray-500">по</span><Input value={x.to} onChange={e => set(i, { to: e.target.value })} placeholder="12-31" className="h-7 w-16 text-xs" />
+                          <Input type="number" min="0" max="99" value={x.pct} onChange={e => set(i, { pct: Number(e.target.value) })} className="h-7 w-16 text-xs" /><span>%</span>
+                          <button onClick={() => setModal((m: any) => ({ ...m, seasonal_losses: seas.filter((_, j) => j !== i) }))} className="text-gray-300 hover:text-red-500"><X size={12} /></button>
+                        </div>
+                      ))}
+                      <button onClick={() => setModal((m: any) => ({ ...m, seasonal_losses: [...seas, { from: "01-01", to: "02-28", pct: Number(m.cold_loss_pct) || 0 }] }))} className="text-xs text-violet-600 hover:text-violet-700 flex items-center gap-1">
+                        <Plus size={11} /> Сезонна норма (напр. картопля з 1 січня — 35 %)
+                      </button>
+                    </div>
+                  );
+                })()}
+                <div className="grid grid-cols-3 gap-3">
+                  <div><Label className="text-xs">Зберігати від, °C</Label><Input type="number" value={modal.storage_temp_min ?? ""} onChange={e => setModal((m: any) => ({ ...m, storage_temp_min: e.target.value }))} placeholder="2" /></div>
+                  <div><Label className="text-xs">до, °C</Label><Input type="number" value={modal.storage_temp_max ?? ""} onChange={e => setModal((m: any) => ({ ...m, storage_temp_max: e.target.value }))} placeholder="6" /></div>
+                  <div><Label className="text-xs">Придатний, днів</Label><Input type="number" min="0" value={modal.shelf_life_days ?? ""} onChange={e => setModal((m: any) => ({ ...m, shelf_life_days: e.target.value }))} placeholder="5" /></div>
+                </div>
+                <p className="text-[11px] text-gray-500">Норми підставляються в нові рядки техкарт. Температура зберігання перевіряється під час вхідного контролю приходу.</p>
+              </div>
               <div className="rounded-lg border p-3 space-y-3">
                 <div className="flex items-center gap-2">
                   <Switch checked={!!modal.is_excise || modal.category === "Алкоголь"}
@@ -730,10 +775,20 @@ function ReceiptsTab({ toast }: { toast: any }) {
     setView("detail");
   };
 
-  const confirm = async (id: number) => {
-    const r = await apiFetch(`/receipts/${id}/confirm`, { method: "POST" });
-    if (r.ok) { toast({ title: "Накладну підтверджено. Залишки оновлено." }); load(); setView("list"); }
-    else toast({ title: (await r.json()).error, variant: "destructive" });
+  const confirm = async (id: number, acceptDeviations = false) => {
+    const r = await apiFetch(`/receipts/${id}/confirm`, { method: "POST", body: JSON.stringify({ accept_deviations: acceptDeviations }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) {
+      toast({ title: "Накладну підтверджено. Залишки оновлено.", description: j.vat_payer ? "ПДВ виділено в податковий кредит" : undefined });
+      load(); setView("list");
+      return;
+    }
+    if (r.status === 409 && j.code === "INCOMING_DEVIATION") {
+      // HACCP incoming control: the manager decides, the decision goes to the journal
+      if (window.confirm(`${j.error}\n\nПрийняти з відхиленням? Це буде записано в журнал вхідного контролю як коригувальна дія.`)) return confirm(id, true);
+      return;
+    }
+    toast({ title: j.error || "Помилка", variant: "destructive" });
   };
 
   const STATUS_COLORS: Record<string, string> = {
@@ -1091,9 +1146,12 @@ function AiScanView({ suppliers, onBack, toast }: { suppliers: any[]; onBack: ()
 
   const [imageMime, setImageMime] = useState<string>("image/jpeg");
   const handleImageSelect = async (file: File) => {
+    if (file.size > 10 * 1024 * 1024) return toast({ title: "Файл більший за 10 МБ", variant: "destructive" });
     setImageFile(file);
     setInputText("");
-    setImageMime(file.type || "image/jpeg");
+    const ext = file.name.toLowerCase().split(".").pop() || "";
+    const byExt: Record<string, string> = { pdf: "application/pdf", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", csv: "text/csv", xml: "application/xml", xls: "application/vnd.ms-excel" };
+    setImageMime(byExt[ext] || file.type || "image/jpeg");
     // Конвертуємо в base64 одразу при виборі
     const b64 = await new Promise<string>((res) => {
       const reader = new FileReader();
@@ -1110,7 +1168,11 @@ function AiScanView({ suppliers, onBack, toast }: { suppliers: any[]; onBack: ()
     try {
       let body: any = {};
       let endpoint = "/receipts/ai-scan";
-      if (imageBase64) {
+      if (imageBase64 && imageFile && !imageMime.startsWith("image/")) {
+        // PDF, Excel (.xlsx), CSV, XML (M.E.Doc / Вчасно / податкова накладна)
+        body = { file_base64: imageBase64, filename: imageFile.name, mime: imageMime };
+        endpoint = "/receipts/import-file";
+      } else if (imageBase64) {
         body = { image_base64: imageBase64, image_mime: imageMime };
       } else if (inputMode === "voice") {
         body = { text: voiceTranscript };
@@ -1169,13 +1231,15 @@ function AiScanView({ suppliers, onBack, toast }: { suppliers: any[]; onBack: ()
           payment_type: aiPaymentType,
           notes: inputMode === "voice"
             ? "Імпортовано через голосовий ввід (AI)"
-            : imageBase64 ? "Імпортовано через AI-сканування (фото)" : "Імпортовано через AI-сканування",
-          invoice_image: imageBase64 || null,
+            : imageBase64 ? `Імпортовано через AI-сканування (${imageMime.startsWith("image/") ? "фото" : imageFile?.name || "файл"})` : "Імпортовано через AI-сканування",
+          invoice_image: imageBase64 && imageMime.startsWith("image/") ? imageBase64 : null,
         })
       });
-      const { receipt } = await cr.json();
+      const crj = await cr.json();
+      if (!cr.ok) throw new Error(crj.error || "Не вдалося створити накладну");
+      const { receipt } = crj;
 
-      await apiFetch(`/receipts/${receipt.id}/items`, {
+      const ir = await apiFetch(`/receipts/${receipt.id}/items`, {
         method: "PUT",
         body: JSON.stringify({
           items: parsed.items.map((item: any) => ({
@@ -1186,6 +1250,7 @@ function AiScanView({ suppliers, onBack, toast }: { suppliers: any[]; onBack: ()
           }))
         })
       });
+      if (!ir.ok) throw new Error((await ir.json().catch(() => ({}))).error || "Позиції накладної не збережено");
 
       toast({ title: `Накладну збережено! ${currentNewCount > 0 ? `${currentNewCount} нових інгредієнтів додано.` : ""}` });
       onBack();
@@ -1263,11 +1328,11 @@ function AiScanView({ suppliers, onBack, toast }: { suppliers: any[]; onBack: ()
                 ) : (
                   <>
                     <Upload size={24} className="mx-auto mb-2 text-gray-300" />
-                    <p className="text-sm font-medium text-gray-600">Завантажити фото накладної</p>
-                    <p className="text-xs text-gray-400 mt-1">JPG, PNG, HEIC (до 10 МБ) · Фото буде збережено як вкладення</p>
+                    <p className="text-sm font-medium text-gray-600">Завантажити накладну: фото або файл</p>
+                    <p className="text-xs text-gray-400 mt-1">Фото, PDF, Excel (.xlsx), CSV, XML з M.E.Doc / Вчасно (до 10 МБ)</p>
                   </>
                 )}
-                <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={e => { if (e.target.files?.[0]) handleImageSelect(e.target.files[0]); }} />
+                <input ref={fileRef} type="file" accept="image/*,application/pdf,.pdf,.xlsx,.csv,.xml,text/csv,text/xml,application/xml" className="hidden" onChange={e => { if (e.target.files?.[0]) handleImageSelect(e.target.files[0]); }} />
               </div>
 
               {!imageFile && (
@@ -1486,6 +1551,7 @@ function AiScanView({ suppliers, onBack, toast }: { suppliers: any[]; onBack: ()
                         }}
                       />
                       <ReceiptLineExcise line={item} onChange={patch => Object.entries(patch).forEach(([k, v]) => updateItem(idx, k, v))} />
+                      <ReceiptLineQuality line={item} onChange={patch => Object.entries(patch).forEach(([k, v]) => updateItem(idx, k, v))} />
                     </td>
                   </tr>
                 );
@@ -1617,8 +1683,10 @@ function NewReceiptView({ suppliers, onBack, toast }: { suppliers: any[]; onBack
     setSaving(true);
     try {
       const cr = await apiFetch("/receipts", { method: "POST", body: JSON.stringify(form) });
-      const { receipt } = await cr.json();
-      await apiFetch(`/receipts/${receipt.id}/items`, {
+      const crj = await cr.json();
+      if (!cr.ok) throw new Error(crj.error || "Не вдалося створити накладну");
+      const { receipt } = crj;
+      const ir = await apiFetch(`/receipts/${receipt.id}/items`, {
         method: "PUT",
         body: JSON.stringify({
           items: lines.map(l => ({
@@ -1631,6 +1699,7 @@ function NewReceiptView({ suppliers, onBack, toast }: { suppliers: any[]; onBack
           }))
         })
       });
+      if (!ir.ok) throw new Error((await ir.json().catch(() => ({}))).error || "Позиції накладної не збережено");
       toast({ title: "Накладну створено" });
       onBack();
     } catch (e: any) { toast({ title: e.message, variant: "destructive" }); }
@@ -1752,6 +1821,7 @@ function NewReceiptView({ suppliers, onBack, toast }: { suppliers: any[]; onBack
                         </>
                       )}
                       <ReceiptLineExcise line={line} onChange={patch => patchLine(idx, patch)} />
+                      <ReceiptLineQuality line={line} onChange={patch => patchLine(idx, patch)} />
                     </td>
                     <td className="px-3 py-2">
                       <Input type="number" min="0" step="0.001" value={line.quantity}
@@ -1839,300 +1909,6 @@ function NewReceiptView({ suppliers, onBack, toast }: { suppliers: any[]; onBack
 // TAB: RECIPE CARDS (Технологічні карти)
 // ═══════════════════════════════════════════════════════════════════
 
-// ── Print Dialog: Технологічна + Калькуляційна карта ──────────────
-
-function RecipePrintDialog({ open, onClose, recipe, items, orgName }: { open: boolean; onClose: () => void; recipe: any; items: any[]; orgName: string }) {
-  const [tab, setTab] = useState<"tech" | "calc">("tech");
-
-  const totalCost = items.reduce((s: number, i: any) => s + parseFloat(i.net_quantity || 0) * parseFloat(i.cost_per_unit || 0), 0);
-  const markupPct = parseFloat(recipe?.markup_pct || 200);
-  const sellingPrice = recipe?.menu_item_price ? parseFloat(recipe.menu_item_price) : totalCost * (1 + markupPct / 100);
-
-  const handlePrint = () => {
-    const style = document.createElement("style");
-    style.id = "__print_recipe_style";
-    style.textContent = `
-      @media print {
-        body > * { display: none !important; }
-        body > #print-recipe-root { display: block !important; }
-        #print-recipe-root { position: fixed; inset: 0; background: white; z-index: 99999; overflow: auto; }
-      }
-    `;
-    document.head.appendChild(style);
-    const el = document.getElementById("print-recipe-content");
-    const root = document.createElement("div");
-    root.id = "print-recipe-root";
-    root.innerHTML = el?.innerHTML || "";
-    document.body.appendChild(root);
-    window.print();
-    document.body.removeChild(root);
-    document.head.removeChild(style);
-  };
-
-  const today = new Date().toLocaleDateString("uk-UA");
-
-  return (
-    <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="max-w-3xl max-h-[92vh] flex flex-col p-0">
-        <DialogHeader className="px-5 pt-4 pb-3 border-b flex-row items-center justify-between">
-          <DialogTitle className="flex items-center gap-2"><Printer size={16} /> Друкована форма</DialogTitle>
-          <Button onClick={handlePrint} size="sm" className="bg-gray-900 hover:bg-gray-700 text-white gap-1.5">
-            <Printer size={14} /> Друкувати
-          </Button>
-        </DialogHeader>
-
-        <Tabs value={tab} onValueChange={v => setTab(v as any)} className="flex-1 flex flex-col overflow-hidden">
-          <TabsList className="mx-5 mt-3 w-fit">
-            <TabsTrigger value="tech">Технологічна карта (ДП-8)</TabsTrigger>
-            <TabsTrigger value="calc">Калькуляційна карта (ОП-1)</TabsTrigger>
-          </TabsList>
-
-          <div className="flex-1 overflow-y-auto px-5 pb-5">
-            <div id="print-recipe-content">
-              {tab === "tech" && (
-                <div className="mt-4 font-serif text-[13px] text-gray-900 bg-white">
-                  {/* Header */}
-                  <div className="text-center mb-4">
-                    <div className="font-semibold text-base uppercase tracking-wide">{orgName}</div>
-                    <div className="text-xs text-gray-500 mt-0.5">Технологічна карта № {recipe?.card_number || recipe?.id}</div>
-                    <div className="text-xs text-gray-500">Дата затвердження: {today}</div>
-                  </div>
-
-                  {/* Title */}
-                  <div className="border-t-2 border-b-2 border-gray-800 py-2 text-center mb-4">
-                    <div className="text-base font-bold uppercase tracking-wider">ТЕХНОЛОГІЧНА КАРТА</div>
-                    <div className="text-sm font-semibold mt-0.5">«{recipe?.name}»</div>
-                    {recipe?.menu_item_name && <div className="text-xs text-gray-500 mt-0.5">Страва: {recipe.menu_item_name}</div>}
-                  </div>
-
-                  {/* Yield/Time info */}
-                  <div className="grid grid-cols-3 gap-4 mb-4 text-xs">
-                    <div className="border p-2 text-center">
-                      <div className="text-gray-500 uppercase text-[10px] tracking-wide">Вихід (1 порція)</div>
-                      <div className="font-bold text-sm mt-0.5">{recipe?.yield_quantity} {recipe?.yield_unit}</div>
-                    </div>
-                    <div className="border p-2 text-center">
-                      <div className="text-gray-500 uppercase text-[10px] tracking-wide">Час підготовки</div>
-                      <div className="font-bold text-sm mt-0.5">{recipe?.prep_time_min || 0} хв</div>
-                    </div>
-                    <div className="border p-2 text-center">
-                      <div className="text-gray-500 uppercase text-[10px] tracking-wide">Час приготування</div>
-                      <div className="font-bold text-sm mt-0.5">{recipe?.cook_time_min || 0} хв</div>
-                    </div>
-                  </div>
-
-                  {/* Ingredients table */}
-                  <table className="w-full border-collapse mb-4 text-xs">
-                    <thead>
-                      <tr className="bg-gray-100">
-                        <th className="border border-gray-400 px-2 py-1.5 text-left font-semibold" rowSpan={2}>Найменування продуктів</th>
-                        <th className="border border-gray-400 px-2 py-1.5 text-center font-semibold" colSpan={2}>На 1 порцію</th>
-                        <th className="border border-gray-400 px-2 py-1.5 text-center font-semibold" rowSpan={2}>Од. виміру</th>
-                        <th className="border border-gray-400 px-2 py-1.5 text-center font-semibold" rowSpan={2}>% відходів</th>
-                      </tr>
-                      <tr className="bg-gray-100">
-                        <th className="border border-gray-400 px-2 py-1 text-center font-semibold">Брутто</th>
-                        <th className="border border-gray-400 px-2 py-1 text-center font-semibold">Нетто</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {items.map((item: any, idx: number) => (
-                        <tr key={idx} className={idx % 2 === 1 ? "bg-gray-50" : ""}>
-                          <td className="border border-gray-400 px-2 py-1.5">{item.ingredient_name}</td>
-                          <td className="border border-gray-400 px-2 py-1.5 text-center">{parseFloat(item.gross_quantity).toLocaleString("uk-UA", { maximumFractionDigits: 3 })}</td>
-                          <td className="border border-gray-400 px-2 py-1.5 text-center font-medium">{parseFloat(item.net_quantity).toLocaleString("uk-UA", { maximumFractionDigits: 3 })}</td>
-                          <td className="border border-gray-400 px-2 py-1.5 text-center">{item.unit}</td>
-                          <td className="border border-gray-400 px-2 py-1.5 text-center">{item.loss_pct || 0}%</td>
-                        </tr>
-                      ))}
-                      <tr className="bg-gray-100 font-semibold">
-                        <td className="border border-gray-400 px-2 py-1.5">Вихід готової страви</td>
-                        <td className="border border-gray-400 px-2 py-1.5 text-center" colSpan={2}>{recipe?.yield_quantity} {recipe?.yield_unit}</td>
-                        <td className="border border-gray-400 px-2 py-1.5" colSpan={2}></td>
-                      </tr>
-                    </tbody>
-                  </table>
-
-                  {/* Nutrition table */}
-                  {(recipe?.nutrition_proteins || recipe?.nutrition_fats || recipe?.nutrition_carbs || recipe?.nutrition_calories) && (
-                    <div className="mb-4">
-                      <div className="font-semibold text-xs mb-1 uppercase tracking-wide">Харчова цінність (на 100 г)</div>
-                      <table className="w-full border-collapse text-xs">
-                        <thead>
-                          <tr className="bg-gray-100">
-                            <th className="border border-gray-400 px-2 py-1 text-center">Білки, г</th>
-                            <th className="border border-gray-400 px-2 py-1 text-center">Жири, г</th>
-                            <th className="border border-gray-400 px-2 py-1 text-center">Вуглеводи, г</th>
-                            <th className="border border-gray-400 px-2 py-1 text-center">Енергетична цінність, ккал</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr>
-                            <td className="border border-gray-400 px-2 py-1.5 text-center">{recipe.nutrition_proteins ?? "—"}</td>
-                            <td className="border border-gray-400 px-2 py-1.5 text-center">{recipe.nutrition_fats ?? "—"}</td>
-                            <td className="border border-gray-400 px-2 py-1.5 text-center">{recipe.nutrition_carbs ?? "—"}</td>
-                            <td className="border border-gray-400 px-2 py-1.5 text-center">{recipe.nutrition_calories ?? "—"}</td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                  {/* Technology */}
-                  {recipe?.technology && (
-                    <div className="mb-4">
-                      <div className="font-semibold text-xs mb-1 uppercase tracking-wide border-b border-gray-300 pb-1">Технологія приготування</div>
-                      <div className="text-xs leading-relaxed whitespace-pre-wrap pl-2">{recipe.technology}</div>
-                    </div>
-                  )}
-
-                  {/* Storage + Allergens */}
-                  {(recipe?.storage_temp || recipe?.storage_days || recipe?.allergens) && (
-                    <div className="mb-4 text-xs grid grid-cols-2 gap-3">
-                      {(recipe?.storage_temp || recipe?.storage_days) && (
-                        <div>
-                          <div className="font-semibold uppercase tracking-wide text-[10px] mb-0.5">Умови зберігання</div>
-                          <div>{recipe.storage_temp && `Температура: ${recipe.storage_temp}`}</div>
-                          <div>{recipe.storage_days && `Термін придатності: ${recipe.storage_days} діб`}</div>
-                        </div>
-                      )}
-                      {recipe?.allergens && (
-                        <div>
-                          <div className="font-semibold uppercase tracking-wide text-[10px] mb-0.5">Алергени</div>
-                          <div>{recipe.allergens}</div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Signatures */}
-                  <div className="mt-6 pt-4 border-t border-gray-300 grid grid-cols-3 gap-6 text-xs">
-                    <div>
-                      <div className="font-semibold mb-4">Розробив:</div>
-                      <div className="border-b border-gray-400 mb-0.5"></div>
-                      <div className="text-gray-500">(підпис, прізвище)</div>
-                    </div>
-                    <div>
-                      <div className="font-semibold mb-4">Завідувач виробництва:</div>
-                      <div className="border-b border-gray-400 mb-0.5"></div>
-                      <div className="text-gray-500">(підпис, прізвище)</div>
-                    </div>
-                    <div>
-                      <div className="font-semibold mb-4">Затвердив:</div>
-                      <div className="border-b border-gray-400 mb-0.5"></div>
-                      <div className="text-gray-500">(підпис, прізвище)</div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {tab === "calc" && (
-                <div className="mt-4 font-serif text-[13px] text-gray-900 bg-white">
-                  {/* Header */}
-                  <div className="text-center mb-4">
-                    <div className="font-semibold text-base uppercase tracking-wide">{orgName}</div>
-                    <div className="text-xs text-gray-500 mt-0.5">Калькуляційна картка № {recipe?.card_number || recipe?.id}</div>
-                  </div>
-
-                  <div className="border-t-2 border-b-2 border-gray-800 py-2 text-center mb-4">
-                    <div className="text-base font-bold uppercase tracking-wider">КАЛЬКУЛЯЦІЙНА КАРТКА (форма ОП-1)</div>
-                    <div className="text-sm font-semibold mt-0.5">«{recipe?.name}»</div>
-                  </div>
-
-                  <div className="text-xs mb-3 flex justify-between">
-                    <span>Дата складання: {today}</span>
-                    <span>Вихід: {recipe?.yield_quantity} {recipe?.yield_unit}</span>
-                  </div>
-
-                  {/* Main calc table */}
-                  <table className="w-full border-collapse mb-4 text-xs">
-                    <thead>
-                      <tr className="bg-gray-100">
-                        <th className="border border-gray-400 px-2 py-1.5 text-left font-semibold w-8">№</th>
-                        <th className="border border-gray-400 px-2 py-1.5 text-left font-semibold">Найменування сировини</th>
-                        <th className="border border-gray-400 px-2 py-1.5 text-center font-semibold">Од. вим.</th>
-                        <th className="border border-gray-400 px-2 py-1.5 text-center font-semibold">К-сть на 100 пор.</th>
-                        <th className="border border-gray-400 px-2 py-1.5 text-center font-semibold">Ціна (грн)</th>
-                        <th className="border border-gray-400 px-2 py-1.5 text-center font-semibold">Сума (грн)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {items.map((item: any, idx: number) => {
-                        const netQty100 = parseFloat(item.net_quantity) * 100;
-                        const cpUnit = parseFloat(item.cost_per_unit || 0);
-                        const amount = netQty100 * cpUnit;
-                        return (
-                          <tr key={idx} className={idx % 2 === 1 ? "bg-gray-50" : ""}>
-                            <td className="border border-gray-400 px-2 py-1.5 text-center">{idx + 1}</td>
-                            <td className="border border-gray-400 px-2 py-1.5">{item.ingredient_name}</td>
-                            <td className="border border-gray-400 px-2 py-1.5 text-center">{item.unit}</td>
-                            <td className="border border-gray-400 px-2 py-1.5 text-center">{netQty100.toLocaleString("uk-UA", { maximumFractionDigits: 3 })}</td>
-                            <td className="border border-gray-400 px-2 py-1.5 text-right">{cpUnit.toLocaleString("uk-UA", { minimumFractionDigits: 2 })}</td>
-                            <td className="border border-gray-400 px-2 py-1.5 text-right font-medium">{amount.toLocaleString("uk-UA", { minimumFractionDigits: 2 })}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                    <tfoot>
-                      <tr className="bg-gray-100 font-semibold">
-                        <td className="border border-gray-400 px-2 py-1.5" colSpan={5} align="right">Загальна вартість сировинного набору на 100 порцій:</td>
-                        <td className="border border-gray-400 px-2 py-1.5 text-right">{(totalCost * 100).toLocaleString("uk-UA", { minimumFractionDigits: 2 })}</td>
-                      </tr>
-                    </tfoot>
-                  </table>
-
-                  {/* Calculation summary */}
-                  <div className="border border-gray-400 text-xs">
-                    <div className="grid grid-cols-2 border-b border-gray-400">
-                      <div className="px-3 py-1.5 border-r border-gray-400 font-semibold">Вартість сировини на 1 порцію</div>
-                      <div className="px-3 py-1.5 text-right font-bold">{totalCost.toLocaleString("uk-UA", { minimumFractionDigits: 2 })} грн</div>
-                    </div>
-                    <div className="grid grid-cols-2 border-b border-gray-400">
-                      <div className="px-3 py-1.5 border-r border-gray-400">Націнка, %</div>
-                      <div className="px-3 py-1.5 text-right">{markupPct.toLocaleString("uk-UA", { maximumFractionDigits: 0 })} %</div>
-                    </div>
-                    <div className="grid grid-cols-2 border-b border-gray-400">
-                      <div className="px-3 py-1.5 border-r border-gray-400">Сума націнки</div>
-                      <div className="px-3 py-1.5 text-right">{(totalCost * markupPct / 100).toLocaleString("uk-UA", { minimumFractionDigits: 2 })} грн</div>
-                    </div>
-                    <div className="grid grid-cols-2 bg-gray-100">
-                      <div className="px-3 py-2 border-r border-gray-400 font-bold uppercase tracking-wide">Продажна ціна 1 порції</div>
-                      <div className="px-3 py-2 text-right font-bold text-base">{sellingPrice.toLocaleString("uk-UA", { minimumFractionDigits: 2 })} грн</div>
-                    </div>
-                  </div>
-
-                  {/* Vield info */}
-                  <div className="text-xs mt-2 mb-4 text-gray-500">
-                    Вихід 1 порції: {recipe?.yield_quantity} {recipe?.yield_unit} · Дата розрахунку: {today}
-                  </div>
-
-                  {/* Signatures */}
-                  <div className="mt-6 pt-4 border-t border-gray-300 grid grid-cols-3 gap-6 text-xs">
-                    <div>
-                      <div className="font-semibold mb-4">Завідувач виробництва:</div>
-                      <div className="border-b border-gray-400 mb-0.5"></div>
-                      <div className="text-gray-500">(підпис, прізвище)</div>
-                    </div>
-                    <div>
-                      <div className="font-semibold mb-4">Бухгалтер-калькулятор:</div>
-                      <div className="border-b border-gray-400 mb-0.5"></div>
-                      <div className="text-gray-500">(підпис, прізвище)</div>
-                    </div>
-                    <div>
-                      <div className="font-semibold mb-4">Керівник:</div>
-                      <div className="border-b border-gray-400 mb-0.5"></div>
-                      <div className="text-gray-500">(підпис, прізвище)</div>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </Tabs>
-      </DialogContent>
-    </Dialog>
-  );
-}
 
 function RecipesTab({ toast }: { toast: any }) {
   const [recipes, setRecipes] = useState<any[]>([]);
@@ -2148,14 +1924,20 @@ function RecipesTab({ toast }: { toast: any }) {
   const [voiceParsing, setVoiceParsing] = useState(false);
 
   const [orgName, setOrgName] = useState("Заклад громадського харчування");
+  const [vatPayer, setVatPayer] = useState(false);
+  const [costingCards, setCostingCards] = useState<any[]>([]);
+  const [printSnapshot, setPrintSnapshot] = useState<any>(null);
+  const [issuing, setIssuing] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [rr, ir, ingr, pr] = await Promise.all([
+    const [rr, ir, ingr, pr, cs] = await Promise.all([
       apiFetch("/recipes"), apiFbFetch("/items"), apiFetch("/ingredients"),
       fetch(`${API_BASE}/properties`, { headers: { Authorization: `Bearer ${localStorage.getItem("hms_token")}` } }),
+      kFetch("/fb/warehouse/costing-settings"),
     ]);
-    const [rj, ij, ingj, pj] = await Promise.all([rr.json(), ir.json(), ingr.json(), pr.json()]);
+    const [rj, ij, ingj, pj] = await Promise.all([rr.json(), ir.json(), ingr.json(), pr.json().catch(() => ({}))]);
+    setVatPayer(!!cs.data?.vat_payer_today);
     setRecipes(rj.recipes || []);
     setItems(ij.items || []);
     setIngredients(ingj.ingredients || []);
@@ -2167,12 +1949,32 @@ function RecipesTab({ toast }: { toast: any }) {
   useEffect(() => { load(); }, [load]);
 
   const openRecipe = async (id: number) => {
-    const r = await apiFetch(`/recipes/${id}`);
+    const [r, cc] = await Promise.all([apiFetch(`/recipes/${id}`), kFetch(`/fb/warehouse/recipes/${id}/costing-cards`)]);
     const j = await r.json();
     setSelected(j);
+    setCostingCards(cc.ok ? cc.data.cards || [] : []);
   };
 
-  const openNew = (prefill?: any) => setEditModal(prefill ?? { name: "", menu_item_id: "", yield_quantity: 1, yield_unit: "пор", prep_time_min: 15, cook_time_min: 15, technology: "", notes: "", markup_pct: 200, card_number: "", nutrition_proteins: "", nutrition_fats: "", nutrition_carbs: "", nutrition_calories: "", storage_temp: "", storage_days: "", allergens: "", _lines: [] });
+  const issueCostingCard = async () => {
+    if (!selected?.recipe?.id) return;
+    setIssuing(true);
+    const r = await kFetch(`/fb/warehouse/recipes/${selected.recipe.id}/costing-cards`, { method: "POST", body: "{}" });
+    setIssuing(false);
+    if (!r.ok) return toast({ title: r.data?.error || "Не вдалося сформувати", variant: "destructive" });
+    toast({ title: `Калькуляційну карту № ${r.data.card.card_number} сформовано`, description: r.data.warnings?.length ? r.data.warnings.join("; ") : undefined });
+    await openRecipe(selected.recipe.id);
+    setPrintSnapshot(r.data.card);
+    setPrintOpen(true);
+  };
+
+  const semiOptions = recipes.filter((r: any) => r.is_semi_finished && r.id !== editModal?.id);
+
+  const lineDefaults = (ingId: string) => {
+    const ing = ingredients.find((i: any) => i.id.toString() === ingId);
+    return ing ? { unit: ing.unit, cold_loss_pct: Number(ing.current_cold_loss_pct ?? ing.cold_loss_pct ?? 0) || 0, hot_loss_pct: Number(ing.hot_loss_pct ?? 0) || 0 } : {};
+  };
+
+  const openNew = (prefill?: any) => setEditModal(prefill ?? { name: "", menu_item_id: "", yield_quantity: 1, yield_unit: "пор", prep_time_min: 15, cook_time_min: 15, technology: "", notes: "", markup_pct: 200, card_number: "", nutrition_proteins: "", nutrition_fats: "", nutrition_carbs: "", nutrition_calories: "", storage_temp: "", storage_days: "", allergens: "", is_semi_finished: false, output_weight: "", haccp_core_temp_c: "", haccp_hold_minutes: "", haccp_cool_to_c: "", haccp_cool_minutes: "", haccp_hazards: "", shelf_life_hours: "", _lines: [] });
 
   const parseVoiceRecipe = async () => {
     if (!voiceTranscript.trim()) return;
@@ -2200,12 +2002,15 @@ function RecipesTab({ toast }: { toast: any }) {
         storage_temp: "",
         storage_days: "",
         allergens: "",
+        is_semi_finished: false, output_weight: "", haccp_core_temp_c: "", haccp_hold_minutes: "", haccp_cool_to_c: "", haccp_cool_minutes: "", haccp_hazards: "", shelf_life_hours: "",
         _lines: (p.items || []).map((item: any) => ({
           ingredient_id: item.ingredient_id?.toString() || "",
+          semi_recipe_id: "",
           gross_quantity: item.gross_quantity || 0,
           net_quantity: item.net_quantity || 0,
           unit: item.unit || "кг",
-          loss_pct: item.loss_pct || 0,
+          cold_loss_pct: item.loss_pct || 0,
+          hot_loss_pct: 0,
           _name: item.name || "",
           _is_new: item.is_new_ingredient || false,
         })),
@@ -2232,30 +2037,52 @@ function RecipesTab({ toast }: { toast: any }) {
     storage_days: r.storage_days ?? "",
     allergens: r.allergens ?? "",
     card_number: r.card_number ?? "",
-    _lines: recipeItems.map((i: any) => ({ ...i, ingredient_id: i.ingredient_id?.toString() })),
+    output_weight: r.output_weight ?? "",
+    haccp_core_temp_c: r.haccp_core_temp_c ?? "", haccp_hold_minutes: r.haccp_hold_minutes ?? "",
+    haccp_cool_to_c: r.haccp_cool_to_c ?? "", haccp_cool_minutes: r.haccp_cool_minutes ?? "",
+    haccp_hazards: r.haccp_hazards ?? "", shelf_life_hours: r.shelf_life_hours ?? "",
+    _lines: recipeItems.map((i: any) => ({
+      ...i,
+      ingredient_id: i.ingredient_id?.toString() || "",
+      semi_recipe_id: i.semi_recipe_id?.toString() || "",
+      cold_loss_pct: Number(i.cold_loss_pct ?? i.loss_pct ?? 0),
+      hot_loss_pct: Number(i.hot_loss_pct ?? 0),
+    })),
   });
 
   const save = async () => {
     if (!editModal?.name) return toast({ title: "Вкажіть назву", variant: "destructive" });
     setSaving(true);
     try {
-      const body = { ...editModal, menu_item_id: editModal.menu_item_id ? parseInt(editModal.menu_item_id) : null };
+      const { _lines, ...fields } = editModal;
+      const body = { ...fields, menu_item_id: editModal.menu_item_id ? parseInt(editModal.menu_item_id) : null };
       const r = editModal.id
         ? await apiFetch(`/recipes/${editModal.id}`, { method: "PATCH", body: JSON.stringify(body) })
         : await apiFetch("/recipes", { method: "POST", body: JSON.stringify(body) });
       const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "Не вдалося зберегти");
       const recipeId = j.recipe.id;
 
-      if (editModal._lines?.length) {
-        await apiFetch(`/recipes/${recipeId}/items`, {
+      const lines = (_lines || []).filter((l: any) => l.ingredient_id || l.semi_recipe_id);
+      if (editModal.id || lines.length) {
+        const ir = await apiFetch(`/recipes/${recipeId}/items`, {
           method: "PUT",
-          body: JSON.stringify({ items: editModal._lines.map((l: any) => ({ ...l, ingredient_id: parseInt(l.ingredient_id) })) })
+          body: JSON.stringify({ items: lines.map((l: any) => ({
+            ingredient_id: l.semi_recipe_id ? null : parseInt(l.ingredient_id),
+            semi_recipe_id: l.semi_recipe_id ? parseInt(l.semi_recipe_id) : null,
+            gross_quantity: Number(l.gross_quantity) || 0,
+            unit: l.unit, cold_loss_pct: Number(l.cold_loss_pct) || 0, hot_loss_pct: Number(l.hot_loss_pct) || 0, notes: l.notes,
+          })) })
         });
+        const ij = await ir.json().catch(() => ({}));
+        if (!ir.ok) throw new Error(ij.error || "Склад техкарти не збережено");
+        if (ij.costing?.warnings?.length) toast({ title: "Перевірте техкарту", description: ij.costing.warnings.join("; "), variant: "destructive" });
       }
 
       toast({ title: editModal.id ? "Збережено" : "Тех. карту створено" });
       setEditModal(null);
       load();
+      if (selected?.recipe?.id === recipeId) openRecipe(recipeId);
     } catch (e: any) { toast({ title: e.message, variant: "destructive" }); }
     finally { setSaving(false); }
   };
@@ -2263,7 +2090,7 @@ function RecipesTab({ toast }: { toast: any }) {
   const addIngredientLine = () => {
     setEditModal((m: any) => ({
       ...m,
-      _lines: [...(m._lines || []), { ingredient_id: "", gross_quantity: 0, net_quantity: 0, unit: "кг", loss_pct: 0 }]
+      _lines: [...(m._lines || []), { ingredient_id: "", semi_recipe_id: "", gross_quantity: 0, net_quantity: 0, output_quantity: 0, unit: "г", cold_loss_pct: 0, hot_loss_pct: 0 }]
     }));
   };
 
@@ -2272,16 +2099,17 @@ function RecipesTab({ toast }: { toast: any }) {
       ...m,
       _lines: m._lines.map((l: any, i: number) => {
         if (i !== idx) return l;
-        const updated = { ...l, [field]: value };
-        if (field === "gross_quantity" || field === "loss_pct") {
-          const gross = parseFloat(field === "gross_quantity" ? value : l.gross_quantity) || 0;
-          const loss = parseFloat(field === "loss_pct" ? value : l.loss_pct) || 0;
-          updated.net_quantity = +(gross * (1 - loss / 100)).toFixed(4);
+        let updated: any = { ...l, [field]: value };
+        if (field === "source") {
+          // "i:<ingredient id>" or "s:<semi-finished card id>"
+          const [kind, id] = String(value).split(":");
+          updated = kind === "s"
+            ? { ...l, semi_recipe_id: id, ingredient_id: "", unit: recipes.find((r: any) => String(r.id) === id)?.yield_unit || "пор", cold_loss_pct: 0, hot_loss_pct: 0 }
+            : { ...l, ingredient_id: id || "", semi_recipe_id: "", ...lineDefaults(id || "") };
         }
-        if (field === "ingredient_id") {
-          const ing = ingredients.find((i: any) => i.id.toString() === value);
-          if (ing) updated.unit = ing.unit;
-        }
+        const { net, output } = processLine(Number(updated.gross_quantity) || 0, Number(updated.cold_loss_pct) || 0, Number(updated.hot_loss_pct) || 0);
+        updated.net_quantity = net;
+        updated.output_quantity = output;
         return updated;
       })
     }));
@@ -2289,7 +2117,7 @@ function RecipesTab({ toast }: { toast: any }) {
 
   if (selected) return (
     <div className="max-w-2xl mx-auto space-y-4">
-      {printOpen && <RecipePrintDialog open={printOpen} onClose={() => setPrintOpen(false)} recipe={selected.recipe} items={selected.items || []} orgName={orgName} />}
+      {printOpen && <RecipePrintDialog open={printOpen} onClose={() => { setPrintOpen(false); setPrintSnapshot(null); }} recipe={selected.recipe} items={selected.items || []} costing={selected.costing} snapshot={printSnapshot} orgName={orgName} vatPayer={vatPayer} />}
 
       <div className="flex items-center gap-3">
         <button onClick={() => setSelected(null)} className="text-gray-400 hover:text-gray-600"><ArrowLeft size={18} /></button>
@@ -2307,7 +2135,10 @@ function RecipesTab({ toast }: { toast: any }) {
           <Button variant="outline" size="sm" className="gap-1.5" onClick={() => openEdit(selected.recipe, selected.items || [])}>
             <Edit2 size={13} /> Редагувати
           </Button>
-          <Button size="sm" className="gap-1.5 bg-gray-900 hover:bg-gray-700 text-white" onClick={() => setPrintOpen(true)}>
+          <Button variant="outline" size="sm" className="gap-1.5" disabled={issuing} onClick={issueCostingCard}>
+            {issuing ? <Loader2 size={13} className="animate-spin" /> : <Calculator size={13} />} Калькуляційна карта
+          </Button>
+          <Button size="sm" className="gap-1.5 bg-gray-900 hover:bg-gray-700 text-white" onClick={() => { setPrintSnapshot(null); setPrintOpen(true); }}>
             <Printer size={13} /> Друкувати
           </Button>
         </div>
@@ -2315,8 +2146,8 @@ function RecipesTab({ toast }: { toast: any }) {
 
       <div className="grid grid-cols-3 gap-3">
         {[
-          { label: "Собівартість", value: `${parseFloat(selected.recipe?.cost_per_portion || 0).toLocaleString("uk-UA", { minimumFractionDigits: 2 })} ₴` },
-          { label: "Вихід", value: `${selected.recipe?.yield_quantity} ${selected.recipe?.yield_unit}` },
+          { label: "Собівартість порції", value: `${fmtMoney(selected.costing?.cost_per_portion ?? selected.recipe?.cost_per_portion)} ₴` },
+          { label: "Вихід", value: `${selected.recipe?.yield_quantity} ${selected.recipe?.yield_unit}${selected.recipe?.output_weight ? ` · ${selected.recipe.output_weight} г/пор` : ""}` },
           { label: "Час приготування", value: `${(selected.recipe?.prep_time_min || 0) + (selected.recipe?.cook_time_min || 0)} хв` },
         ].map(card => (
           <Card key={card.label} className="shadow-none border">
@@ -2328,43 +2159,79 @@ function RecipesTab({ toast }: { toast: any }) {
         ))}
       </div>
 
+      {selected.recipe?.is_semi_finished && <Badge variant="outline" className="text-amber-700 border-amber-200 bg-amber-50">Напівфабрикат — його можна додавати в інші техкарти</Badge>}
+
+      {!!selected.costing?.warnings?.length && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 space-y-0.5">
+          {selected.costing.warnings.map((w: string) => <div key={w} className="flex gap-1.5"><AlertTriangle size={12} className="mt-0.5 shrink-0" />{w}</div>)}
+        </div>
+      )}
+
       <Card className="shadow-none border overflow-hidden">
-        <CardHeader className="px-4 py-3 border-b bg-gray-50"><CardTitle className="text-sm font-medium text-gray-700">Склад (інгредієнти)</CardTitle></CardHeader>
+        <CardHeader className="px-4 py-3 border-b bg-gray-50"><CardTitle className="text-sm font-medium text-gray-700">Склад і калькуляція (ціни {vatPayer ? "без ПДВ" : "з ПДВ"}, від брутто)</CardTitle></CardHeader>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
-            <thead className="bg-gray-50 border-b">
+            <thead className="bg-gray-50 border-b text-xs">
               <tr>
-                <th className="text-left px-4 py-2 font-medium text-gray-600">Інгредієнт</th>
-                <th className="text-right px-4 py-2 font-medium text-gray-600">Брутто</th>
-                <th className="text-right px-4 py-2 font-medium text-gray-600">Нетто</th>
-                <th className="text-left px-4 py-2 font-medium text-gray-600">Од.</th>
-                <th className="text-right px-4 py-2 font-medium text-gray-600">% втрат</th>
-                <th className="text-right px-4 py-2 font-medium text-gray-600">Вартість</th>
+                <th className="text-left px-3 py-2 font-medium text-gray-600">Сировина</th>
+                <th className="text-right px-3 py-2 font-medium text-gray-600">Брутто</th>
+                <th className="text-right px-3 py-2 font-medium text-gray-600">Хол. %</th>
+                <th className="text-right px-3 py-2 font-medium text-gray-600">Нетто</th>
+                <th className="text-right px-3 py-2 font-medium text-gray-600">Тепл. %</th>
+                <th className="text-right px-3 py-2 font-medium text-gray-600">Вихід</th>
+                <th className="text-right px-3 py-2 font-medium text-gray-600">Списується</th>
+                <th className="text-right px-3 py-2 font-medium text-gray-600">Ціна</th>
+                <th className="text-right px-3 py-2 font-medium text-gray-600">Сума</th>
               </tr>
             </thead>
             <tbody>
-              {(selected.items || []).map((item: any) => (
-                <tr key={item.id} className="border-b">
-                  <td className="px-4 py-2.5 font-medium">{item.ingredient_name}</td>
-                  <td className="px-4 py-2.5 text-right">{parseFloat(item.gross_quantity).toLocaleString("uk-UA", { maximumFractionDigits: 4 })}</td>
-                  <td className="px-4 py-2.5 text-right">{parseFloat(item.net_quantity).toLocaleString("uk-UA", { maximumFractionDigits: 4 })}</td>
-                  <td className="px-4 py-2.5 text-gray-500">{item.unit}</td>
-                  <td className="px-4 py-2.5 text-right text-gray-500">{item.loss_pct}%</td>
-                  <td className="px-4 py-2.5 text-right font-medium">
-                    {(parseFloat(item.net_quantity) * parseFloat(item.cost_per_unit || 0)).toLocaleString("uk-UA", { minimumFractionDigits: 2 })} ₴
-                  </td>
-                </tr>
-              ))}
+              {(selected.costing?.lines || []).map((l: any, idx: number) => {
+                const src = (selected.items || []).find((it: any) => l.semi_recipe_id ? Number(it.semi_recipe_id) === l.semi_recipe_id : Number(it.ingredient_id) === l.ingredient_id);
+                return (
+                  <tr key={idx} className="border-b">
+                    <td className="px-3 py-2 font-medium">{l.name}</td>
+                    <td className="px-3 py-2 text-right">{l.gross.toLocaleString("uk-UA", { maximumFractionDigits: 3 })} {l.unit}</td>
+                    <td className="px-3 py-2 text-right text-gray-500">{Number(src?.cold_loss_pct ?? 0)}</td>
+                    <td className="px-3 py-2 text-right">{l.net.toLocaleString("uk-UA", { maximumFractionDigits: 3 })}</td>
+                    <td className="px-3 py-2 text-right text-gray-500">{Number(src?.hot_loss_pct ?? 0)}</td>
+                    <td className="px-3 py-2 text-right">{l.output.toLocaleString("uk-UA", { maximumFractionDigits: 3 })}</td>
+                    <td className="px-3 py-2 text-right text-gray-500">{l.stock_qty.toLocaleString("uk-UA", { maximumFractionDigits: 4 })} {l.stock_unit}</td>
+                    <td className="px-3 py-2 text-right text-gray-500">{fmtMoney(l.cost_per_unit)}</td>
+                    <td className="px-3 py-2 text-right font-medium">{fmtMoney(l.amount)} ₴</td>
+                  </tr>
+                );
+              })}
             </tbody>
             <tfoot className="bg-gray-50 border-t">
               <tr>
-                <td colSpan={5} className="px-4 py-2.5 text-right font-medium">Собівартість порції:</td>
-                <td className="px-4 py-2.5 text-right font-bold">{parseFloat(selected.recipe?.cost_per_portion || 0).toLocaleString("uk-UA", { minimumFractionDigits: 2 })} ₴</td>
+                <td colSpan={8} className="px-3 py-2 text-right text-gray-600">Вартість на {selected.recipe?.yield_quantity} {selected.recipe?.yield_unit}:</td>
+                <td className="px-3 py-2 text-right font-medium">{fmtMoney(selected.costing?.batch_cost)} ₴</td>
+              </tr>
+              <tr>
+                <td colSpan={8} className="px-3 py-2 text-right font-medium">Собівартість порції:</td>
+                <td className="px-3 py-2 text-right font-bold">{fmtMoney(selected.costing?.cost_per_portion)} ₴</td>
               </tr>
             </tfoot>
           </table>
         </div>
       </Card>
+
+      {costingCards.length > 0 && (
+        <Card className="shadow-none border">
+          <CardHeader className="px-4 py-2 border-b bg-gray-50"><CardTitle className="text-xs font-medium text-gray-600">Видані калькуляційні карти</CardTitle></CardHeader>
+          <CardContent className="p-0">
+            {costingCards.map((c: any) => (
+              <button key={c.id} onClick={() => { setPrintSnapshot(c); setPrintOpen(true); }} className="w-full flex items-center gap-3 px-4 py-2 border-b last:border-0 text-sm hover:bg-gray-50 text-left">
+                <span className="font-medium">№ {c.card_number}</span>
+                <span className="text-gray-500 text-xs">з {new Date(c.valid_from).toLocaleDateString("uk-UA")}</span>
+                <span className="text-gray-400 text-xs">{c.vat_payer ? "без ПДВ" : "з ПДВ"}</span>
+                <span className="ml-auto">{fmtMoney(c.cost_per_portion)} ₴ → {fmtMoney(c.selling_price)} ₴</span>
+                <Printer size={13} className="text-gray-400" />
+              </button>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       {selected.recipe?.technology && (
         <Card className="shadow-none border">
@@ -2429,6 +2296,13 @@ function RecipesTab({ toast }: { toast: any }) {
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2 justify-end">
+        <Button size="sm" variant="outline" className="gap-1.5" onClick={async () => {
+          const r = await kFetch("/fb/warehouse/recipes/recalc-all", { method: "POST", body: "{}" });
+          toast({ title: r.ok ? `Перераховано техкарт: ${r.data.recipes}` : (r.data?.error || "Помилка"), variant: r.ok ? undefined : "destructive" });
+          load();
+        }}>
+          <RefreshCw size={14} /> Перерахувати собівартість
+        </Button>
         <Button onClick={() => { setVoiceTranscript(""); setVoiceModal(true); }} size="sm" variant="outline" className="gap-1.5 border-blue-200 text-blue-600 hover:bg-blue-50">
           <Mic size={14} /> Голосова тех. карта
         </Button>
@@ -2454,6 +2328,10 @@ function RecipesTab({ toast }: { toast: any }) {
                 <div className="flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="font-semibold text-gray-900">{r.name}</h3>
+                    {r.is_semi_finished && <Badge variant="outline" className="text-xs text-amber-700 border-amber-200">н/ф</Badge>}
+                    {Array.isArray(r.cost_warnings) && r.cost_warnings.length > 0 && (
+                      <Badge variant="outline" className="text-xs text-red-600 border-red-200 gap-1" title={r.cost_warnings.join("\n")}><AlertTriangle size={10} /> перевірити</Badge>
+                    )}
                     {r.margin_pct && (
                       <Badge variant="outline" className={`text-xs ${parseFloat(r.margin_pct) >= 60 ? "text-green-600 border-green-200" : parseFloat(r.margin_pct) >= 40 ? "text-yellow-600 border-yellow-200" : "text-red-600 border-red-200"}`}>
                         маржа {r.margin_pct}%
@@ -2474,7 +2352,7 @@ function RecipesTab({ toast }: { toast: any }) {
       )}
 
       <Dialog open={!!editModal} onOpenChange={() => setEditModal(null)}>
-        <DialogContent className="max-w-2xl max-h-[90vh]">
+        <DialogContent className="max-w-4xl max-h-[90vh]">
           <DialogHeader>
             <DialogTitle>Технологічна карта</DialogTitle>
           </DialogHeader>
@@ -2491,8 +2369,12 @@ function RecipesTab({ toast }: { toast: any }) {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="grid grid-cols-4 gap-3">
-                <div><Label className="text-xs">Вихід</Label><Input type="number" min="0.1" step="0.1" value={editModal.yield_quantity} onChange={e => setEditModal((m: any) => ({ ...m, yield_quantity: e.target.value }))} /></div>
+              <div className="flex items-center gap-3 rounded-lg border px-3 py-2">
+                <Switch checked={!!editModal.is_semi_finished} onCheckedChange={v => setEditModal((m: any) => ({ ...m, is_semi_finished: v }))} />
+                <div className="text-sm">Напівфабрикат <span className="text-xs text-gray-500">(соус, тісто, бульйон — можна вкладати в інші техкарти)</span></div>
+              </div>
+              <div className="grid grid-cols-5 gap-3">
+                <div><Label className="text-xs">Розраховано на</Label><Input type="number" min="0.1" step="0.1" value={editModal.yield_quantity} onChange={e => setEditModal((m: any) => ({ ...m, yield_quantity: e.target.value }))} /></div>
                 <div><Label className="text-xs">Од. виходу</Label>
                   <Select value={editModal.yield_unit} onValueChange={v => setEditModal((m: any) => ({ ...m, yield_unit: v }))}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
@@ -2501,6 +2383,7 @@ function RecipesTab({ toast }: { toast: any }) {
                 </div>
                 <div><Label className="text-xs">Підготовка (хв)</Label><Input type="number" min="0" value={editModal.prep_time_min} onChange={e => setEditModal((m: any) => ({ ...m, prep_time_min: parseInt(e.target.value) || 0 }))} /></div>
                 <div><Label className="text-xs">Приготування (хв)</Label><Input type="number" min="0" value={editModal.cook_time_min} onChange={e => setEditModal((m: any) => ({ ...m, cook_time_min: parseInt(e.target.value) || 0 }))} /></div>
+                <div><Label className="text-xs">Вихід 1 порції, г</Label><Input type="number" min="0" value={editModal.output_weight ?? ""} onChange={e => setEditModal((m: any) => ({ ...m, output_weight: e.target.value }))} placeholder="250" /></div>
               </div>
 
               <div className="border rounded-lg overflow-hidden">
@@ -2513,11 +2396,13 @@ function RecipesTab({ toast }: { toast: any }) {
                 <table className="w-full text-xs">
                   <thead className="bg-gray-50 border-b">
                     <tr>
-                      <th className="text-left px-2 py-1.5 text-gray-600">Інгредієнт</th>
+                      <th className="text-left px-2 py-1.5 text-gray-600">Сировина / н/ф</th>
                       <th className="text-right px-2 py-1.5 text-gray-600">Брутто</th>
-                      <th className="text-right px-2 py-1.5 text-gray-600">% втрат</th>
-                      <th className="text-right px-2 py-1.5 text-gray-600">Нетто</th>
                       <th className="text-left px-2 py-1.5 text-gray-600 w-16">Од.</th>
+                      <th className="text-right px-2 py-1.5 text-gray-600" title="Холодна обробка: чистка, розморожування">Хол. %</th>
+                      <th className="text-right px-2 py-1.5 text-gray-600">Нетто</th>
+                      <th className="text-right px-2 py-1.5 text-gray-600" title="Теплова обробка: варіння, смаження">Тепл. %</th>
+                      <th className="text-right px-2 py-1.5 text-gray-600">Вихід</th>
                       <th className="w-6"></th>
                     </tr>
                   </thead>
@@ -2525,29 +2410,53 @@ function RecipesTab({ toast }: { toast: any }) {
                     {(editModal._lines || []).map((line: any, idx: number) => (
                       <tr key={idx} className="border-b">
                         <td className="px-2 py-1.5">
-                          <Select value={line.ingredient_id?.toString() || "_none"} onValueChange={v => updateIngLine(idx, "ingredient_id", v === "_none" ? "" : v)}>
-                            <SelectTrigger className="h-7 text-xs"><SelectValue placeholder="Виберіть..." /></SelectTrigger>
-                            <SelectContent>{ingredients.map((i: any) => <SelectItem key={i.id} value={i.id.toString()}>{i.name}</SelectItem>)}</SelectContent>
+                          <Select value={line.semi_recipe_id ? `s:${line.semi_recipe_id}` : line.ingredient_id ? `i:${line.ingredient_id}` : "_none"} onValueChange={v => updateIngLine(idx, "source", v === "_none" ? "i:" : v)}>
+                            <SelectTrigger className="h-7 text-xs min-w-[160px]"><SelectValue placeholder="Виберіть..." /></SelectTrigger>
+                            <SelectContent>
+                              {semiOptions.map((r: any) => <SelectItem key={`s${r.id}`} value={`s:${r.id}`}>🥣 {r.name} (н/ф)</SelectItem>)}
+                              {ingredients.map((i: any) => <SelectItem key={`i${i.id}`} value={`i:${i.id}`}>{i.name}</SelectItem>)}
+                            </SelectContent>
                           </Select>
+                          {line._name && !line.ingredient_id && !line.semi_recipe_id && <div className="text-[10px] text-amber-600 mt-0.5">AI: «{line._name}» — виберіть продукт</div>}
                         </td>
                         <td className="px-2 py-1.5"><Input type="number" min="0" step="0.001" value={line.gross_quantity} onChange={e => updateIngLine(idx, "gross_quantity", parseFloat(e.target.value) || 0)} className="h-7 text-xs text-right w-20" /></td>
-                        <td className="px-2 py-1.5"><Input type="number" min="0" max="100" value={line.loss_pct} onChange={e => updateIngLine(idx, "loss_pct", parseFloat(e.target.value) || 0)} className="h-7 text-xs text-right w-16" /></td>
-                        <td className="px-2 py-1.5 text-right font-medium">{parseFloat(line.net_quantity || 0).toFixed(3)}</td>
                         <td className="px-2 py-1.5">
                           <Select value={line.unit} onValueChange={v => updateIngLine(idx, "unit", v)}>
                             <SelectTrigger className="h-7 text-xs"><SelectValue /></SelectTrigger>
                             <SelectContent>{UNIT_OPTIONS.map(u => <SelectItem key={u} value={u}>{u}</SelectItem>)}</SelectContent>
                           </Select>
                         </td>
+                        <td className="px-2 py-1.5"><Input type="number" min="0" max="99" value={line.cold_loss_pct ?? 0} disabled={!!line.semi_recipe_id} onChange={e => updateIngLine(idx, "cold_loss_pct", parseFloat(e.target.value) || 0)} className="h-7 text-xs text-right w-14" /></td>
+                        <td className="px-2 py-1.5 text-right">{Number(line.net_quantity || 0).toFixed(3)}</td>
+                        <td className="px-2 py-1.5"><Input type="number" min="0" max="99" value={line.hot_loss_pct ?? 0} onChange={e => updateIngLine(idx, "hot_loss_pct", parseFloat(e.target.value) || 0)} className="h-7 text-xs text-right w-14" /></td>
+                        <td className="px-2 py-1.5 text-right font-medium">{Number(line.output_quantity ?? line.net_quantity ?? 0).toFixed(3)}</td>
                         <td className="px-2 py-1.5"><button onClick={() => setEditModal((m: any) => ({ ...m, _lines: m._lines.filter((_: any, i: number) => i !== idx) }))} className="text-gray-300 hover:text-red-500 transition-colors"><X size={12} /></button></td>
                       </tr>
                     ))}
                     {!editModal._lines?.length && (
-                      <tr><td colSpan={6} className="text-center py-3 text-gray-400 text-xs">Додайте інгредієнти</td></tr>
+                      <tr><td colSpan={8} className="text-center py-3 text-gray-400 text-xs">Додайте інгредієнти</td></tr>
                     )}
                   </tbody>
                 </table>
+                {(() => {
+                  const sumG = (editModal._lines || []).reduce((a: number, l: any) => {
+                    const u = String(l.unit || "").toLowerCase();
+                    const f = u === "кг" || u === "л" ? 1000 : u === "г" || u === "мл" ? 1 : NaN;
+                    return a + (Number(l.output_quantity ?? l.net_quantity) || 0) * f;
+                  }, 0);
+                  const per = ["пор", "шт"].includes(editModal.yield_unit) ? sumG / (Number(editModal.yield_quantity) || 1) : sumG;
+                  const declared = Number(editModal.output_weight) || 0;
+                  if (!Number.isFinite(per) || per <= 0) return null;
+                  const off = declared > 0 && Math.abs(per - declared) / declared > 0.05;
+                  return (
+                    <div className={`px-3 py-1.5 text-xs border-t ${off ? "bg-amber-50 text-amber-800" : "text-gray-500"}`}>
+                      Вихід за інгредієнтами: {Math.round(per)} г{["пор", "шт"].includes(editModal.yield_unit) ? " на порцію" : ""}
+                      {off && ` — заявлено ${declared} г, перевірте втрати`}
+                    </div>
+                  );
+                })()}
               </div>
+              <p className="text-[11px] text-gray-500 -mt-1">Собівартість рахується від брутто за поточною середньою ціною складу. Норми втрат підставляються з картки продукту (з урахуванням сезону), їх можна змінити.</p>
 
               <div><Label>Технологія приготування</Label><Textarea value={editModal.technology || ""} onChange={e => setEditModal((m: any) => ({ ...m, technology: e.target.value }))} rows={3} placeholder="Опишіть технологію приготування..." /></div>
               <div><Label>Примітки</Label><Textarea value={editModal.notes || ""} onChange={e => setEditModal((m: any) => ({ ...m, notes: e.target.value }))} rows={2} /></div>
@@ -2576,6 +2485,23 @@ function RecipesTab({ toast }: { toast: any }) {
                     <div><Label className="text-xs">Торгова націнка %</Label><Input type="number" min="0" value={editModal.markup_pct ?? 200} onChange={e => setEditModal((m: any) => ({ ...m, markup_pct: parseFloat(e.target.value) || 200 }))} className="h-8 text-sm" /></div>
                   </div>
                   <div><Label className="text-xs">Алергени</Label><Input value={editModal.allergens || ""} onChange={e => setEditModal((m: any) => ({ ...m, allergens: e.target.value }))} placeholder="Глютен, молоко, яйця..." className="h-8 text-sm" /></div>
+                </div>
+              </details>
+
+              <details className="border rounded-lg">
+                <summary className="px-3 py-2 cursor-pointer text-sm font-medium text-gray-700 bg-gray-50 hover:bg-gray-100 rounded-lg select-none">
+                  HACCP: критичні контрольні точки
+                </summary>
+                <div className="p-3 space-y-3">
+                  <p className="text-[11px] text-gray-500">З цих полів будуються план HACCP і журнал приготування: кухар бачить потрібну температуру, а відхилення одразу стає коригувальною дією.</p>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div><Label className="text-xs">Т° в товщі не нижче, °C</Label><Input type="number" value={editModal.haccp_core_temp_c ?? ""} onChange={e => setEditModal((m: any) => ({ ...m, haccp_core_temp_c: e.target.value }))} placeholder="75" className="h-8 text-sm" /></div>
+                    <div><Label className="text-xs">Гаряче утримання, хв</Label><Input type="number" min="0" value={editModal.haccp_hold_minutes ?? ""} onChange={e => setEditModal((m: any) => ({ ...m, haccp_hold_minutes: e.target.value }))} placeholder="120" className="h-8 text-sm" /></div>
+                    <div><Label className="text-xs">Придатність після приготування, год</Label><Input type="number" min="0" value={editModal.shelf_life_hours ?? ""} onChange={e => setEditModal((m: any) => ({ ...m, shelf_life_hours: e.target.value }))} placeholder="24" className="h-8 text-sm" /></div>
+                    <div><Label className="text-xs">Охолодити до, °C</Label><Input type="number" value={editModal.haccp_cool_to_c ?? ""} onChange={e => setEditModal((m: any) => ({ ...m, haccp_cool_to_c: e.target.value }))} placeholder="5" className="h-8 text-sm" /></div>
+                    <div><Label className="text-xs">За, хв</Label><Input type="number" min="0" value={editModal.haccp_cool_minutes ?? ""} onChange={e => setEditModal((m: any) => ({ ...m, haccp_cool_minutes: e.target.value }))} placeholder="120" className="h-8 text-sm" /></div>
+                  </div>
+                  <div><Label className="text-xs">Небезпечні чинники</Label><Input value={editModal.haccp_hazards || ""} onChange={e => setEditModal((m: any) => ({ ...m, haccp_hazards: e.target.value }))} placeholder="Сальмонела (сире м'ясо птиці), кістки..." className="h-8 text-sm" /></div>
                 </div>
               </details>
             </div>
@@ -2705,7 +2631,7 @@ function WriteoffsTab({ toast }: { toast: any }) {
         method: "POST",
         body: JSON.stringify({
           ...modal,
-          items: validItems.map((i: any) => ({ ...i, ingredient_id: parseInt(i.ingredient_id) }))
+          items: validItems.map(({ _heard, _confidence, ...i }: any) => ({ ...i, ingredient_id: parseInt(i.ingredient_id) }))
         })
       });
       if (!r.ok) throw new Error((await r.json()).error);
@@ -2718,8 +2644,32 @@ function WriteoffsTab({ toast }: { toast: any }) {
 
   const confirm = async (id: number) => {
     const r = await apiFetch(`/writeoffs/${id}/confirm`, { method: "POST" });
-    if (r.ok) { toast({ title: "Списання підтверджено. Залишки оновлено." }); load(); }
-    else toast({ title: (await r.json()).error, variant: "destructive" });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) {
+      const short = (j.shortages || []) as any[];
+      toast({
+        title: "Списання підтверджено. Залишки оновлено.",
+        description: short.length ? `Залишок пішов у мінус: ${short.map(s => `${s.name} (${Number(s.stock).toLocaleString("uk-UA", { maximumFractionDigits: 3 })})`).join(", ")} — перевірте прихід або інвентаризацію.` : undefined,
+        variant: short.length ? "destructive" : undefined,
+      });
+      load();
+    }
+    else toast({ title: j.error || "Помилка", variant: "destructive" });
+  };
+
+  const attachPhoto = (file: File) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      // Downscale to keep the act light (server limit 1.5 MB)
+      const k = Math.min(1, 1280 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d")?.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      setModal((m: any) => ({ ...m, photo: c.toDataURL("image/jpeg", 0.8) }));
+    };
+    img.src = url;
   };
 
   // ── Голосовий парсинг списання ──────────────────────────────────
@@ -2742,6 +2692,8 @@ function WriteoffsTab({ toast }: { toast: any }) {
           quantity: item.quantity || 0,
           unit: item.unit || "кг",
           notes: "",
+          _heard: item.name || "",
+          _confidence: item.match_confidence ?? null,
         })),
       });
       setVoiceModal(false);
@@ -2963,6 +2915,11 @@ function WriteoffsTab({ toast }: { toast: any }) {
                     {modal.items.map((item: any, idx: number) => (
                       <tr key={idx} className="border-b">
                         <td className="px-3 py-1.5">
+                          {item._heard && (
+                            <div className={`text-[10px] mb-0.5 ${item.ingredient_id && (item._confidence ?? 100) >= 80 ? "text-gray-400" : "text-amber-600"}`}>
+                              Почуто: «{item._heard}»{item._confidence != null && item.ingredient_id ? ` · збіг ${item._confidence}%` : !item.ingredient_id ? " — виберіть продукт" : ""}
+                            </div>
+                          )}
                           <Select value={item.ingredient_id?.toString() || "_none"} onValueChange={v => updateItem(idx, "ingredient_id", v === "_none" ? "" : v)}>
                             <SelectTrigger className="h-7 text-xs"><SelectValue placeholder="Виберіть..." /></SelectTrigger>
                             <SelectContent>
@@ -2976,6 +2933,13 @@ function WriteoffsTab({ toast }: { toast: any }) {
                         </td>
                         <td className="px-3 py-1.5">
                           <Input type="number" min="0" step="0.001" value={item.quantity} onChange={e => updateItem(idx, "quantity", parseFloat(e.target.value) || 0)} className="h-7 text-xs text-right w-20" />
+                          {(() => {
+                            const ing = ingredients.find((i: any) => i.id.toString() === String(item.ingredient_id));
+                            if (!ing || !item.quantity || item.unit === ing.unit) return null;
+                            const f: Record<string, number> = { "г>кг": 0.001, "кг>г": 1000, "мл>л": 0.001, "л>мл": 1000, "г>л": 0.001, "мл>кг": 0.001, "кг>мл": 1000, "л>г": 1000 };
+                            const k = f[`${item.unit}>${ing.unit}`];
+                            return <div className="text-[10px] text-gray-500 text-right mt-0.5">{k ? `= ${(item.quantity * k).toLocaleString("uk-UA", { maximumFractionDigits: 4 })} ${ing.unit}` : `не переводиться в ${ing.unit}`}</div>;
+                          })()}
                         </td>
                         <td className="px-3 py-1.5">
                           <Select value={item.unit} onValueChange={v => updateItem(idx, "unit", v)}>
@@ -2995,6 +2959,23 @@ function WriteoffsTab({ toast }: { toast: any }) {
                     <Plus size={12} /> Додати позицію
                   </button>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div><Label className="text-xs">Матеріально відповідальна особа</Label><Input value={modal.responsible_name || ""} onChange={e => setModal((m: any) => ({ ...m, responsible_name: e.target.value }))} placeholder="Шеф-кухар Іваненко О." className="h-8 text-sm" /></div>
+                <div><Label className="text-xs">Комісія (через кому)</Label><Input value={modal.commission || ""} onChange={e => setModal((m: any) => ({ ...m, commission: e.target.value }))} placeholder="Директор, бухгалтер, су-шеф" className="h-8 text-sm" /></div>
+              </div>
+              <div className="flex items-center gap-3">
+                <label className="text-xs text-violet-600 hover:text-violet-700 cursor-pointer flex items-center gap-1 font-medium">
+                  <ImageIcon size={13} /> {modal.photo ? "Замінити фото" : "Додати фото (зіпсований продукт)"}
+                  <input type="file" accept="image/*" capture="environment" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) attachPhoto(f); }} />
+                </label>
+                {modal.photo && (
+                  <div className="flex items-center gap-1">
+                    <img src={modal.photo} alt="" className="h-10 w-10 object-cover rounded border" />
+                    <button onClick={() => setModal((m: any) => ({ ...m, photo: null }))} className="text-gray-300 hover:text-red-500"><X size={12} /></button>
+                  </div>
+                )}
               </div>
 
               <div>

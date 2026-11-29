@@ -20,6 +20,7 @@ import { ensureBankFeedSchema } from "./lib/bank-feed.js";
 import { startPrivatBankSync } from "./lib/privatbank-autoclient.js";
 import { afterApplied as afterBankPaymentApplied } from "./routes/bank-feed.js";
 import { backfillModuleConfig } from "./lib/entitlements.js";
+import { startHaccpWatcher } from "./lib/haccp.js";
 
 const rawPort = process.env["PORT"];
 
@@ -913,6 +914,8 @@ async function bootstrap() {
 
       scheduleBackups();
       logger.info("Backup scheduler started (daily at 02:00 UTC)");
+      startHaccpWatcher(pool as any, (msg, err) => logger.warn({ err }, msg));
+      logger.info("HACCP watcher started (sensors offline, overdue tasks, morning digest)");
     }
   } catch (err) {
     logger.error({ err }, "Bootstrap error");

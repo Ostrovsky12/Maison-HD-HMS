@@ -34,7 +34,7 @@ const apiFetch = (path: string, opts: RequestInit = {}) =>
 type Session = { id: number; cashbox_name: string; opening_balance: number; expected_balance: number; cash_in: number; opened_at: string; cashier_name?: string; legal_entity_id?: number | null; entity_name?: string; entity_short_name?: string; entity_type?: string };
 type Table   = { id: number; table_number: string; section: string; capacity: number; status: string; current_order_id?: number };
 type Category = { id: number; name: string; icon?: string; sort_order: number };
-type MenuItem = { id: number; name: string; price: number; category_id: number; is_available: boolean; description?: string; is_alcohol?: boolean; excise_per_unit?: number; image_url?: string };
+type MenuItem = { id: number; name: string; price: number; category_id: number; is_available: boolean; description?: string; is_alcohol?: boolean; excise_per_unit?: number; image_url?: string; is_stop_list?: boolean; stop_reason?: string | null; portions_left?: number | null };
 type OrderItem = { id?: number; item_id: number; name: string; price: number; quantity: number; total_price: number; notes?: string; is_alcohol?: boolean; excise_per_unit?: number };
 type Order = { id: number; table_id?: number; order_type: string; guest_name?: string; status: string; total_amount: number; items?: OrderItem[] };
 type LegalEntity = { id: number; name: string; short_name?: string; type: string; is_default?: boolean; handles_alcohol?: boolean };
@@ -245,7 +245,11 @@ function MenuPanel({ categories, items, onAddItem }: {
           <button
             key={item.id}
             onClick={() => onAddItem(item)}
-            className="w-full flex items-center gap-2.5 px-2 py-2 rounded-xl bg-white/4 hover:bg-white/8 border border-white/6 hover:border-white/12 transition-all group text-left"
+            disabled={!!item.is_stop_list}
+            title={item.is_stop_list ? `Стоп-лист${item.stop_reason ? `: ${item.stop_reason}` : ""}` : undefined}
+            className={`w-full flex items-center gap-2.5 px-2 py-2 rounded-xl border transition-all group text-left ${
+              item.is_stop_list ? "bg-red-500/5 border-red-500/20 opacity-45 cursor-not-allowed" : "bg-white/4 hover:bg-white/8 border-white/6 hover:border-white/12"
+            }`}
           >
             {/* Thumbnail */}
             <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-white/8 flex items-center justify-center text-lg">
@@ -254,8 +258,13 @@ function MenuPanel({ categories, items, onAddItem }: {
               ) : "🍽️"}
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-white/85 truncate">{item.name}</p>
-              {item.description && <p className="text-xs text-white/30 truncate">{item.description}</p>}
+              <p className="text-sm font-medium text-white/85 truncate">
+                {item.is_stop_list && <span className="mr-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-500/80 text-white align-middle">СТОП</span>}
+                {!item.is_stop_list && item.portions_left != null && <span className="mr-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/80 text-white align-middle">ще {item.portions_left}</span>}
+                {item.name}
+              </p>
+              {item.is_stop_list && item.stop_reason ? <p className="text-xs text-red-300/70 truncate">{item.stop_reason}</p>
+                : item.description && <p className="text-xs text-white/30 truncate">{item.description}</p>}
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <span className="text-sm font-bold text-indigo-300">{fmt(item.price)}</span>
@@ -1070,7 +1079,7 @@ export default function FbPosPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  // Auto-refresh menu every 5 min — picks up name/photo edits from F&B mgmt
+  // Auto-refresh menu every 30 s — picks up the stop list, portion limits and edits from F&B mgmt
   useEffect(() => {
     const interval = setInterval(() => {
       Promise.all([
@@ -1080,7 +1089,7 @@ export default function FbPosPage() {
         setCategories(c.categories || []);
         setMenuItems(m.items || []);
       }).catch(() => {});
-    }, 5 * 60 * 1000);
+    }, 30 * 1000);
     return () => clearInterval(interval);
   }, []);
 
@@ -1111,6 +1120,7 @@ export default function FbPosPage() {
   // ── Add item to order ──────────────────────────────────────────────────────
   const addItem = (item: MenuItem) => {
     if (!canOperate) { toast({ title: "Зміна не відкрита", variant: "destructive" }); return; }
+    if (item.is_stop_list) { toast({ title: `«${item.name}» у стоп-листі`, description: item.stop_reason || undefined, variant: "destructive" }); return; }
     setPortionItem(item);
   };
 
@@ -1167,12 +1177,18 @@ export default function FbPosPage() {
         setCurrentOrder(d.order);
       }
       // Add items
+      const refused: string[] = [];
       for (const item of orderItems.filter(i => !i.id)) {
-        await apiFetch(`/fb/orders/${orderId}/items`, {
+        const ar = await apiFetch(`/fb/orders/${orderId}/items`, {
           method: "POST",
           body: JSON.stringify({ itemId: item.item_id, name: item.name, price: item.price, quantity: item.quantity }),
         });
+        if (!ar.ok) {
+          const ad = await ar.json().catch(() => ({}));
+          refused.push(ad.code === "STOP_LIST" ? `${item.name}: стоп-лист` : `${item.name}: ${ad.error || "помилка"}`);
+        }
       }
+      if (refused.length) toast({ title: "Не все додано в замовлення", description: refused.join("; "), variant: "destructive" });
       // Reload order
       const r2 = await apiFetch(`/fb/orders/${orderId}`).then(r => r.json());
       setCurrentOrder(r2.order);

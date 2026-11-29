@@ -61,6 +61,8 @@ app.use(cors({
 // scoped to this authenticated upload route rather than expanding every API
 // endpoint's exposure to large request bodies.
 app.use("/api/acc-migration/projects/:id/files", express.json({ limit: "14mb" }));
+// Supplier invoices (photo, PDF, Excel, XML) are uploaded as base64 too.
+app.use("/api/fb/warehouse/receipts", express.json({ limit: "14mb" }));
 // 50mb was excessive and a DoS risk; images/files should use object storage.
 // Keep 2mb for large JSON payloads (bulk imports etc.) but reject oversized requests.
 app.use(express.json({

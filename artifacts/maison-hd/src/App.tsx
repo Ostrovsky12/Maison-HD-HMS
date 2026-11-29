@@ -84,6 +84,7 @@ import FbShiftsPage from "@/pages/fb-shifts";
 import FbStaffAccessPage from "@/pages/fb-staff-access";
 import FbStaffPage from "@/pages/fb-staff";
 import FbStopListPage from "@/pages/fb-stop-list";
+import HaccpPage from "@/pages/haccp";
 import FbTransfersPage from "@/pages/fb-transfers";
 import FbWarehousesListPage from "@/pages/fb-warehouses-list";
 import FbWriteoffsPage from "@/pages/fb-writeoffs";
@@ -299,6 +300,7 @@ function Router() {
       <Route path="/fb/reports"><ProtectedRoute component={FbReportsPage} /></Route>
       <Route path="/fb/apps"><ProtectedRoute component={FbAppsPage} /></Route>
       <Route path="/fb/stop-list"><ProtectedRoute component={FbStopListPage} /></Route>
+      <Route path="/haccp"><ProtectedRoute component={HaccpPage} /></Route>
       <Route path="/fb/print-cards"><ProtectedRoute component={FbPrintCardsPage} /></Route>
       <Route path="/fb/postie"><ProtectedRoute component={FbPostiePage} /></Route>
       <Route path="/fb/delivery-bot"><ProtectedRoute component={FbDeliveryBotPage} /></Route>
