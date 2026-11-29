@@ -25,6 +25,11 @@ import {
   PieChart, Pie, Cell,
 } from "recharts";
 import { useLocation } from "wouter";
+import { UktzedField } from "@/components/excise/uktzed-field";
+import { StampScanner } from "@/components/excise/stamp-scanner";
+import { OpenBottlesPanel } from "@/components/excise/open-bottles-panel";
+import { formatUktzed, isValidUktzed } from "@/components/excise/excise-api";
+import { Switch } from "@/components/ui/switch";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "");
 const API_BASE = BASE.replace("/maison-hd", "") + "/api";
@@ -128,10 +133,13 @@ const STOCK_STATUS: Record<string, { label: string; color: string; icon: any }> 
   ok: { label: "Норма", color: "bg-green-100 text-green-700 border-green-200", icon: CheckCircle2 },
 };
 
-type Tab = "stock" | "ingredients" | "suppliers" | "receipts" | "recipes" | "writeoffs" | "analytics" | "inventory";
+type Tab = "stock" | "ingredients" | "suppliers" | "receipts" | "recipes" | "writeoffs" | "analytics" | "inventory" | "bottles";
 
 export default function FbWarehousePage() {
-  const [tab, setTab] = useState<Tab>("stock");
+  const [tab, setTab] = useState<Tab>(() => {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    return (t === "bottles" || t === "ingredients" || t === "receipts") ? t : "stock";
+  });
   const { toast } = useToast();
   const [, navigate] = useLocation();
 
@@ -158,6 +166,7 @@ export default function FbWarehousePage() {
             { key: "suppliers", label: "Постачальники", icon: Truck },
             { key: "receipts", label: "Накладні", icon: FileText },
             { key: "recipes", label: "Тех. Карти", icon: BookOpen },
+            { key: "bottles", label: "Відкриті пляшки", icon: Wine },
             { key: "writeoffs", label: "Списання", icon: Trash2 },
             { key: "inventory", label: "Інвентаризація", icon: ClipboardList },
             { key: "analytics", label: "Аналітика", icon: TrendingUp },
@@ -183,6 +192,7 @@ export default function FbWarehousePage() {
           {tab === "suppliers" && <SuppliersTab toast={toast} />}
           {tab === "receipts" && <ReceiptsTab toast={toast} />}
           {tab === "recipes" && <RecipesTab toast={toast} />}
+          {tab === "bottles" && <OpenBottlesPanel toast={toast} />}
           {tab === "writeoffs" && <WriteoffsTab toast={toast} />}
           {tab === "inventory" && <InventoryTab toast={toast} />}
           {tab === "analytics" && <AnalyticsTab toast={toast} />}
@@ -343,14 +353,24 @@ function IngredientsTab({ toast }: { toast: any }) {
 
   useEffect(() => { load(); }, [load]);
 
-  const openNew = () => setModal({ name: "", unit: "кг", category: "", current_stock: 0, min_stock: 0, cost_per_unit: 0, supplier_id: "" });
+  const openNew = () => setModal({ name: "", unit: "кг", category: "", current_stock: 0, min_stock: 0, cost_per_unit: 0, supplier_id: "", is_excise: false, uktzed_code: "", alcohol_volume_pct: "" });
   const openEdit = (i: any) => setModal({ ...i, supplier_id: i.supplier_id?.toString() || "" });
 
   const save = async () => {
     if (!modal?.name) return toast({ title: "Вкажіть назву", variant: "destructive" });
+    const excise = modal.is_excise || modal.category === "Алкоголь";
+    if (excise && !isValidUktzed(modal.uktzed_code)) {
+      return toast({ title: "Вкажіть код УКТЗЕД", description: "Для алкоголю й тютюну код обов'язковий — він потрапляє у фіскальний чек. Натисніть «Підібрати».", variant: "destructive" });
+    }
     setSaving(true);
     try {
-      const body = { ...modal, supplier_id: modal.supplier_id ? parseInt(modal.supplier_id) : null };
+      const body = {
+        ...modal,
+        supplier_id: modal.supplier_id ? parseInt(modal.supplier_id) : null,
+        is_excise: excise,
+        uktzed_code: modal.uktzed_code ? String(modal.uktzed_code).replace(/\D/g, "") : null,
+        alcohol_volume_pct: modal.alcohol_volume_pct === "" || modal.alcohol_volume_pct === null || modal.alcohol_volume_pct === undefined ? null : Number(modal.alcohol_volume_pct),
+      };
       const r = modal.id
         ? await apiFetch(`/ingredients/${modal.id}`, { method: "PATCH", body: JSON.stringify(body) })
         : await apiFetch("/ingredients", { method: "POST", body: JSON.stringify(body) });
@@ -403,7 +423,14 @@ function IngredientsTab({ toast }: { toast: any }) {
                 <tr><td colSpan={7} className="text-center py-8 text-gray-400">Немає інгредієнтів. Додайте перший!</td></tr>
               ) : filtered.map(ing => (
                 <tr key={ing.id} className="border-b hover:bg-gray-50 transition-colors">
-                  <td className="px-4 py-3 font-medium text-gray-900">{ing.name}</td>
+                  <td className="px-4 py-3 font-medium text-gray-900">
+                    {ing.name}
+                    {(ing.is_excise || ing.category === "Алкоголь") && (
+                      <span className={`ml-2 text-[10px] font-mono px-1.5 py-0.5 rounded ${ing.uktzed_code ? "bg-purple-50 text-purple-700" : "bg-red-50 text-red-600"}`}>
+                        {ing.uktzed_code ? `УКТЗЕД ${formatUktzed(ing.uktzed_code)}` : "немає УКТЗЕД"}
+                      </span>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-gray-500">{ing.category || "—"}</td>
                   <td className="px-4 py-3 text-right">
                     <span className={parseFloat(ing.current_stock) <= parseFloat(ing.min_stock) && parseFloat(ing.current_stock) > 0 ? "text-orange-600 font-medium" : parseFloat(ing.current_stock) === 0 ? "text-red-600 font-medium" : "text-gray-900"}>
@@ -469,6 +496,29 @@ function IngredientsTab({ toast }: { toast: any }) {
                 </Select>
               </div>
               <div><Label>Штрих-код</Label><Input value={modal.barcode || ""} onChange={e => setModal((m: any) => ({ ...m, barcode: e.target.value }))} placeholder="Необов'язково" /></div>
+              <div className="rounded-lg border p-3 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Switch checked={!!modal.is_excise || modal.category === "Алкоголь"}
+                    onCheckedChange={v => setModal((m: any) => ({ ...m, is_excise: v, category: v && !m.category ? "Алкоголь" : m.category }))} />
+                  <Wine size={15} className="text-purple-600" />
+                  <span className="text-sm font-medium">Підакцизний (алкоголь, тютюн)</span>
+                </div>
+                {(modal.is_excise || modal.category === "Алкоголь") && (
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="col-span-2">
+                      <Label>Код УКТЗЕД *</Label>
+                      <UktzedField value={modal.uktzed_code} onChange={v => setModal((m: any) => ({ ...m, uktzed_code: v }))} name={modal.name} required />
+                    </div>
+                    <div>
+                      <Label>Міцність, %</Label>
+                      <Input type="number" min="0" max="100" step="0.1" value={modal.alcohol_volume_pct ?? ""} onChange={e => setModal((m: any) => ({ ...m, alcohol_volume_pct: e.target.value }))} placeholder="40" />
+                    </div>
+                    <p className="col-span-3 text-[11px] text-gray-500">
+                      Код переходить у товари, техкарти й коктейлі з цим інгредієнтом і друкується у фіскальному чеку. Одиниця «пляш» — пляшка продається цілою (марка на кожну); «л/мл» — розлив (марка сканується при відкритті пляшки).
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
           )}
           <DialogFooter>
@@ -1132,6 +1182,7 @@ function AiScanView({ suppliers, onBack, toast }: { suppliers: any[]; onBack: ()
             ...item,
             receipt_unit: item.receipt_unit || item.unit,
             conversion_factor: item.conversion_factor || 1,
+            uktzed_code: item.uktzed_code ? String(item.uktzed_code).replace(/\D/g, "") : null,
           }))
         })
       });
@@ -1150,9 +1201,12 @@ function AiScanView({ suppliers, onBack, toast }: { suppliers: any[]; onBack: ()
       items: p.items.map((item: any, i: number) => {
         if (i !== idx) return item;
         if (field === "__link") {
+          const linked = allIngredients.find((x: any) => x.id === value.id);
           return { ...item, ingredient_id: value.id, is_new_ingredient: false,
             match_confidence: value.score, suggestions: [],
-            ...(value.unit ? { unit: value.unit } : {}) };
+            ...(value.unit ? { unit: value.unit } : {}),
+            ...(linked && (linked.is_excise || linked.category === "Алкоголь")
+              ? { is_excise: true, uktzed_code: item.uktzed_code || linked.uktzed_code || "" } : {}) };
         }
         if (field === "__unlink") {
           // Unlink — mark as new again
@@ -1431,6 +1485,7 @@ function AiScanView({ suppliers, onBack, toast }: { suppliers: any[]; onBack: ()
                           else updateItem(idx, "__unlink", null);
                         }}
                       />
+                      <ReceiptLineExcise line={item} onChange={patch => Object.entries(patch).forEach(([k, v]) => updateItem(idx, k, v))} />
                     </td>
                   </tr>
                 );
@@ -1480,7 +1535,50 @@ function AiScanView({ suppliers, onBack, toast }: { suppliers: any[]; onBack: ()
 
 // ── New Receipt (Manual) ──────────────────────────────────────────
 
-const EMPTY_RECEIPT_LINE = { ingredient_id: "", name: "", quantity: 1, receipt_unit: "кг", unit: "кг", conversion_factor: 1, price_per_unit: 0, vat_rate: 20, item_type: "ingredient" };
+const EMPTY_RECEIPT_LINE = { ingredient_id: "", name: "", quantity: 1, receipt_unit: "кг", unit: "кг", conversion_factor: 1, price_per_unit: 0, vat_rate: 20, item_type: "ingredient", is_excise: false, uktzed_code: "", excise_stamps: [] as string[] };
+
+/** Excise part of a receipt line: УКТЗЕД (required) and the stamps of the bottles received. */
+function ReceiptLineExcise({ line, onChange }: { line: any; onChange: (patch: any) => void }) {
+  const [scan, setScan] = useState(false);
+  const stamps: string[] = line.excise_stamps || [];
+  const expected = ["шт", "пляш"].includes(String(line.receipt_unit || line.unit)) ? Math.round(Number(line.quantity) || 0) : null;
+  if (!line.is_excise) {
+    return (
+      <button onClick={() => onChange({ is_excise: true })} className="mt-1 text-[10px] text-purple-600 hover:underline">
+        🍷 Це алкоголь/тютюн
+      </button>
+    );
+  }
+  return (
+    <div className="mt-1.5 rounded-md border border-purple-200 bg-purple-50/60 p-1.5 space-y-1">
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] font-medium text-purple-700">🍷 Акцизний товар · УКТЗЕД *</span>
+        <button onClick={() => onChange({ is_excise: false })} className="text-[10px] text-gray-400 hover:text-gray-600">не акциз</button>
+      </div>
+      <UktzedField compact value={line.uktzed_code} onChange={v => onChange({ uktzed_code: v })} name={line.name} required />
+      <button onClick={() => setScan(v => !v)} className="text-[10px] text-purple-700 hover:underline">
+        Марки пляшок: {stamps.length}{expected ? ` з ${expected}` : ""} {scan ? "▲" : "▼"} <span className="text-gray-400">(необов'язково)</span>
+      </button>
+      {scan && (
+        <div className="space-y-1">
+          <StampScanner autoFocus onScan={raw => {
+            if (stamps.includes(raw)) return;
+            onChange({ excise_stamps: [...stamps, raw] });
+          }} placeholder="Скануйте марки підряд" />
+          <div className="flex flex-wrap gap-1">
+            {stamps.map(st => (
+              <span key={st} className="text-[10px] font-mono bg-white border rounded px-1 inline-flex items-center gap-0.5">
+                {st.slice(0, 24)}
+                <button onClick={() => onChange({ excise_stamps: stamps.filter(x => x !== st) })}><X size={10} /></button>
+              </span>
+            ))}
+          </div>
+          <p className="text-[10px] text-gray-500">Марки з приходу підтягнуться при відкритті пляшки: бармену не треба обирати товар вручну.</p>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function NewReceiptView({ suppliers, onBack, toast }: { suppliers: any[]; onBack: () => void; toast: any }) {
   const [form, setForm] = useState({ supplier_id: "", receipt_no: "", receipt_date: new Date().toISOString().split("T")[0], notes: "", payment_type: "unpaid" });
@@ -1500,12 +1598,22 @@ function NewReceiptView({ suppliers, onBack, toast }: { suppliers: any[]; onBack
     // При зміні інгредієнту — підставляємо базову одиницю і скидаємо конвертацію
     if (field === "ingredient_id") {
       const ing = ingredients.find((x: any) => x.id.toString() === value);
-      if (ing) { updated.name = ing.name; updated.unit = ing.unit; updated.receipt_unit = ing.unit; updated.conversion_factor = 1; }
+      if (ing) {
+        updated.name = ing.name; updated.unit = ing.unit; updated.receipt_unit = ing.unit; updated.conversion_factor = 1;
+        updated.is_excise = !!ing.is_excise || ing.category === "Алкоголь";
+        updated.uktzed_code = ing.uktzed_code || "";
+      }
     }
     return updated;
   }));
+  const patchLine = (i: number, patch: any) => setLines(l => l.map((line, idx) => idx === i ? { ...line, ...patch } : line));
 
   const save = async () => {
+    const noCode = lines.filter(l => l.is_excise && !isValidUktzed(l.uktzed_code));
+    if (noCode.length) {
+      toast({ title: "Вкажіть код УКТЗЕД", description: `Акцизні позиції без коду: ${noCode.map(l => l.name || "без назви").join(", ")}`, variant: "destructive" });
+      return;
+    }
     setSaving(true);
     try {
       const cr = await apiFetch("/receipts", { method: "POST", body: JSON.stringify(form) });
@@ -1518,6 +1626,8 @@ function NewReceiptView({ suppliers, onBack, toast }: { suppliers: any[]; onBack
             ingredient_id: l.ingredient_id ? parseInt(l.ingredient_id) : null,
             conversion_factor: l.conversion_factor || 1,
             receipt_unit: l.receipt_unit || l.unit,
+            uktzed_code: l.uktzed_code ? String(l.uktzed_code).replace(/\D/g, "") : null,
+            is_new_ingredient: !l.ingredient_id && l.item_type !== "product" ? (l.is_new_ingredient ?? !!l.is_excise) : l.is_new_ingredient,
           }))
         })
       });
@@ -1641,6 +1751,7 @@ function NewReceiptView({ suppliers, onBack, toast }: { suppliers: any[]; onBack
                           )}
                         </>
                       )}
+                      <ReceiptLineExcise line={line} onChange={patch => patchLine(idx, patch)} />
                     </td>
                     <td className="px-3 py-2">
                       <Input type="number" min="0" step="0.001" value={line.quantity}

@@ -15,6 +15,8 @@ import {
   PlusCircle, Circle, Search, KeyRound,
 } from "lucide-react";
 import { format } from "date-fns";
+import { ExciseCheckDialog, fetchOrderExcise } from "@/components/excise/excise-check-dialog";
+import type { OrderExcise } from "@/components/excise/excise-api";
 import { uk } from "date-fns/locale";
 
 // ── API ─────────────────────────────────────────────────────────────────────
@@ -662,18 +664,24 @@ function PaymentDialog({ orderId, total, onPaid, onClose }: {
   const [given,   setGiven]   = useState("");
   const [tipPct,  setTipPct]  = useState(0);
   const [loading, setLoading] = useState(false);
+  const [exciseCheck, setExciseCheck] = useState<OrderExcise | null>(null);
   const tipAmt   = Math.round(total * tipPct) / 100;
   const finalAmt = total + tipAmt;
   const change   = method === "cash" && Number(given) > finalAmt ? Number(given) - finalAmt : 0;
   const canPay   = method !== "cash" || !given || Number(given) >= finalAmt;
 
-  const pay = async () => {
+  const pay = async (exciseChecked = false) => {
     setLoading(true);
     try {
+      if (!exciseChecked) {
+        const excise = await fetchOrderExcise(orderId).catch(() => null);
+        if (excise && excise.lines.length && !excise.complete) { setExciseCheck(excise); return; }
+      }
       const body: any = { paymentMethod: method, paidAmount: Number(given) || finalAmt };
       if (tipPct) { body.tipPct = tipPct; body.tip = tipAmt; }
       const r = await apiFetch(`/fb/orders/${orderId}/pay`, { method: "POST", body: JSON.stringify(body) });
       const d = await r.json();
+      if (r.status === 409 && d.code === "EXCISE_STAMPS_REQUIRED") { setExciseCheck({ ...d.excise, mode: "strict" }); return; }
       if (!r.ok) throw new Error(d.error || "Помилка");
       toast({ title: "✅ Оплата прийнята", description: fmtDec(finalAmt) });
       onPaid();
@@ -737,155 +745,17 @@ function PaymentDialog({ orderId, total, onPaid, onClose }: {
         </div>
         <DialogFooter className="gap-2">
           <Button variant="ghost" onClick={onClose} className="text-white/40" disabled={loading}>Скасувати</Button>
-          <Button onClick={pay} disabled={!canPay || loading} className="bg-emerald-600 hover:bg-emerald-500 flex-1">
+          <Button onClick={() => pay()} disabled={!canPay || loading} className="bg-emerald-600 hover:bg-emerald-500 flex-1">
             {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <CheckCircle2 className="w-4 h-4 mr-2" />}
             Провести оплату
           </Button>
         </DialogFooter>
       </DialogContent>
-    </Dialog>
-  );
-}
-
-// ── ExciseDialog ──────────────────────────────────────────────────────────────
-function ExciseDialog({ lines, onConfirm, onClose }: {
-  lines: OrderLine[];
-  onConfirm: (confirmed: string[]) => void;
-  onClose: () => void;
-}) {
-  const alcoholLines = lines.filter(l => l.isAlcohol);
-  const [mode,       setMode]       = useState<"camera" | "manual">("manual");
-  const [manualCode, setManualCode] = useState("");
-  const [scanned,    setScanned]    = useState<Record<string, boolean>>({});
-  const { toast } = useToast();
-  const videoRef   = useRef<HTMLVideoElement>(null);
-  const streamRef  = useRef<MediaStream | null>(null);
-  const rafRef     = useRef<number>(0);
-
-  const markAll = () => {
-    const updated: Record<string, boolean> = {};
-    alcoholLines.forEach(l => { updated[l.localId] = true; });
-    setScanned(updated);
-  };
-
-  const markOne = (localId: string) => setScanned(prev => ({ ...prev, [localId]: !prev[localId] }));
-
-  const handleManual = () => {
-    if (!manualCode.trim()) return;
-    toast({ title: `Акциз підтверджено: ${manualCode}` });
-    // mark first unconfirmed
-    const unconfirmed = alcoholLines.find(l => !scanned[l.localId]);
-    if (unconfirmed) setScanned(prev => ({ ...prev, [unconfirmed.localId]: true }));
-    setManualCode("");
-  };
-
-  // Camera scanning
-  useEffect(() => {
-    if (mode !== "camera") return;
-    const hasBD = typeof window !== "undefined" && "BarcodeDetector" in window;
-    if (!hasBD) return;
-    let stopped = false;
-    (async () => {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-        if (stopped) { stream.getTracks().forEach(t => t.stop()); return; }
-        streamRef.current = stream;
-        if (videoRef.current) { videoRef.current.srcObject = stream; await videoRef.current.play(); }
-        const detector = new (window as any).BarcodeDetector({ formats: ["ean_13", "ean_8", "code_128"] });
-        const detect = async () => {
-          if (stopped || !videoRef.current) return;
-          try {
-            const codes = await detector.detect(videoRef.current);
-            if (codes.length) {
-              const code = codes[0].rawValue;
-              toast({ title: `Акциз: ${code}` });
-              const unconfirmed = alcoholLines.find(l => !scanned[l.localId]);
-              if (unconfirmed) setScanned(prev => ({ ...prev, [unconfirmed.localId]: true }));
-            }
-          } catch { /* noop */ }
-          rafRef.current = requestAnimationFrame(detect);
-        };
-        rafRef.current = requestAnimationFrame(detect);
-      } catch { /* noop */ }
-    })();
-    return () => { stopped = true; cancelAnimationFrame(rafRef.current); streamRef.current?.getTracks().forEach(t => t.stop()); };
-  }, [mode]);
-
-  const allConfirmed = alcoholLines.every(l => scanned[l.localId]);
-
-  return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className="bg-[#1a1d2e] border-white/10 text-white max-w-sm">
-        <DialogHeader>
-          <DialogTitle className="text-white flex items-center gap-2">
-            <ScanBarcode className="w-4 h-4 text-amber-400" /> Акциз / УКЗЕД
-          </DialogTitle>
-        </DialogHeader>
-        <p className="text-xs text-white/40 text-center mb-2">Підтвердіть відкорковування для кожної позиції алкоголю</p>
-
-        {/* Alcohol lines */}
-        <div className="space-y-1.5 mb-3">
-          {alcoholLines.map(l => (
-            <div key={l.localId} onClick={() => markOne(l.localId)}
-              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl border cursor-pointer transition-all ${
-                scanned[l.localId]
-                  ? "bg-emerald-500/15 border-emerald-400/30 text-emerald-200"
-                  : "bg-amber-500/10 border-amber-400/20 text-white/70 hover:bg-amber-500/15"
-              }`}>
-              {scanned[l.localId]
-                ? <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-                : <Circle className="w-5 h-5 text-amber-400/50 shrink-0" />}
-              <div className="flex-1 min-w-0">
-                <p className="text-sm truncate">{l.name}</p>
-                <p className="text-[10px] text-white/30">{l.qty} × {l.isAlcohol ? "алкоголь" : ""}</p>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <button onClick={markAll} className="w-full py-2 text-xs text-indigo-300 hover:text-indigo-200 text-center transition-colors">
-          Підтвердити всі ({alcoholLines.length})
-        </button>
-
-        {/* Mode tabs */}
-        <div className="flex gap-1 mb-2">
-          {[{ key: "manual", icon: Keyboard, label: "Ввести код" }, { key: "camera", icon: Camera, label: "Камера" }].map(m => (
-            <button key={m.key} onClick={() => setMode(m.key as any)}
-              className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                mode === m.key ? "bg-indigo-600 text-white" : "bg-white/6 text-white/40 hover:bg-white/10"
-              }`}>
-              <m.icon className="w-3.5 h-3.5" /> {m.label}
-            </button>
-          ))}
-        </div>
-
-        {mode === "manual" ? (
-          <div className="flex gap-2">
-            <input value={manualCode} onChange={e => setManualCode(e.target.value)}
-              onKeyDown={e => e.key === "Enter" && handleManual()}
-              placeholder="Введіть код акцизу..."
-              className="flex-1 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-indigo-500/50" />
-            <button onClick={handleManual} className="w-10 h-10 bg-indigo-600/40 hover:bg-indigo-600/70 rounded-xl flex items-center justify-center transition-colors">
-              <ChevronRight className="w-4 h-4 text-indigo-300" />
-            </button>
-          </div>
-        ) : (
-          <div className="relative rounded-xl overflow-hidden bg-black aspect-video">
-            <video ref={videoRef} className="w-full h-full object-cover" playsInline muted />
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <div className="w-48 h-20 border-2 border-amber-400/60 rounded-lg" />
-            </div>
-          </div>
-        )}
-
-        <DialogFooter className="gap-2 mt-2">
-          <Button variant="ghost" onClick={onClose} className="text-white/40">Скасувати</Button>
-          <Button disabled={!allConfirmed} onClick={() => onConfirm(alcoholLines.map(l => l.localId))}
-            className="bg-emerald-600 hover:bg-emerald-500 flex-1 disabled:opacity-40">
-            <CheckCircle2 className="w-4 h-4 mr-2" /> Підтверджено · Відправити
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+      {exciseCheck && (
+        <ExciseCheckDialog dark orderId={orderId} initial={exciseCheck}
+          onClose={() => setExciseCheck(null)}
+          onReady={() => { setExciseCheck(null); pay(true); }} />
+      )}
     </Dialog>
   );
 }
@@ -906,13 +776,10 @@ function OrderScreen({ table, order, lines, categories, menuItems, onBack, onAdd
   const [optionsFor,     setOptionsFor]     = useState<MenuItem | null>(null);
   const [showPrecheck,   setShowPrecheck]   = useState(false);
   const [showPayment,    setShowPayment]    = useState(false);
-  const [showExcise,     setShowExcise]     = useState(false);
-  const [exciseConfirmedIds, setExciseConfirmedIds] = useState<string[]>([]);
 
   const sentLines   = lines.filter(l => l.sent);
   const unsentLines = lines.filter(l => !l.sent);
   const total = lines.reduce((s, l) => s + l.totalPrice, 0);
-  const alcoholUnsent = unsentLines.filter(l => l.isAlcohol && !exciseConfirmedIds.includes(l.localId));
   const hasAlcohol    = unsentLines.some(l => l.isAlcohol);
 
   const filteredItems = menuItems.filter(i =>
@@ -923,13 +790,7 @@ function OrderScreen({ table, order, lines, categories, menuItems, onBack, onAdd
 
   const handleSendClick = () => {
     if (unsentLines.length === 0) { toast({ title: "Немає нових позицій для відправки", variant: "destructive" }); return; }
-    if (alcoholUnsent.length > 0) { setShowExcise(true); return; }
-    onSend();
-  };
-
-  const handleExciseConfirm = (confirmedIds: string[]) => {
-    setExciseConfirmedIds(prev => [...new Set([...prev, ...confirmedIds])]);
-    setShowExcise(false);
+    // Excise stamps are checked once, at payment (bottle opening / bottle sold whole).
     onSend();
   };
 
@@ -1092,12 +953,6 @@ function OrderScreen({ table, order, lines, categories, menuItems, onBack, onAdd
           <span className="font-semibold text-white/70">{fmtDec(total)}</span>
         </div>
         <div className="flex gap-2">
-          {hasAlcohol && (
-            <button onClick={() => setShowExcise(true)}
-              className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/25 text-amber-300 text-xs font-medium hover:bg-amber-500/25 transition-colors shrink-0">
-              <ScanBarcode className="w-4 h-4" /> Акциз
-            </button>
-          )}
           <button onClick={() => setShowPrecheck(true)} disabled={lines.length === 0}
             className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/8 border border-white/10 text-white/60 text-xs font-medium hover:bg-white/12 transition-colors disabled:opacity-30 shrink-0">
             <FileText className="w-4 h-4" /> Передчек
@@ -1122,7 +977,6 @@ function OrderScreen({ table, order, lines, categories, menuItems, onBack, onAdd
       {optionsFor && <ItemOptionsDialog item={optionsFor} onAdd={onAddLine} onClose={() => setOptionsFor(null)} />}
       {showPrecheck && <PrecheckDialog table={table} order={order} lines={lines} waiterName={getUserName()} onClose={() => setShowPrecheck(false)} onPay={() => { setShowPrecheck(false); setShowPayment(true); }} />}
       {showPayment && order && <PaymentDialog orderId={order.id} total={total} onPaid={() => { setShowPayment(false); onPay(); }} onClose={() => setShowPayment(false)} />}
-      {showExcise && <ExciseDialog lines={unsentLines} onConfirm={handleExciseConfirm} onClose={() => setShowExcise(false)} />}
     </div>
   );
 }
