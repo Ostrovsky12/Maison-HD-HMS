@@ -21,6 +21,7 @@
 - [Brand positioning](maison-hd-brand-positioning.md) — public landing presents modern business solutions and seven products, not only hospitality software
 - [Platform lead notifications](platform-lead-notifications.md) — connected Gmail is for Maison HD landing enquiries only, never tenant guest communications
 - [Poster order integration](poster-order-integration.md) — QR guests and Mobile Waiter share orders; Poster handles kitchen/bar tickets and paid-bill fiscalization
+- [Full Poster replacement](poster-replacement-goal.md) — користувач обрав повну заміну Poster власними касою, складом, друком і ПРРО Maison HD.
 - [Servio booking module](servio-booking-module.md) — reuse online booking with Servio rather than require PMS migration; API licensing costs remain unconfirmed.
 - [Servio overbooking boundary](servio-overbooking-boundary.md) — shared durable admission prevents local double sales; provider lag and external channels require conservative reconciliation.
 - [Незавершені бронювання](booking-draft-recovery.md) — користувач обрав автозбереження контактів з видимим попередженням для ручного опрацювання.

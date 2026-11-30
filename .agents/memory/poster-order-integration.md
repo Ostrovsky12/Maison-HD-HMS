@@ -3,6 +3,8 @@ name: Poster order integration scope
 description: User-defined relationship between QR menu, Mobile Waiter, and Poster POS.
 ---
 
+Кінцева ціль змінена на [повну заміну Poster](poster-replacement-goal.md). Наведені нижче правила стосуються чинної перехідної інтеграції, не цільового нативного контуру.
+
 The user wants QR menus at tables, houses, and hotel rooms to let guests order and pay independently. Mobile Waiter must show all orders, create orders, and add dishes to existing open orders. These orders and additions should reach Poster, which routes tickets to bar and kitchen printers. Guest QR payments should close the corresponding Poster bill with fiscalization.
 
 **Why:** The user described this as the desired operating workflow, not merely an import of sales reports.
