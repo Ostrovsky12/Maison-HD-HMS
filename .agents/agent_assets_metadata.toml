@@ -113,3 +113,17 @@ mtime_ms = 1796239603715
 storage_uri = "gcs://replit-rams-assets-kirk/rams/assets/repl:b611ff1f-342c-4c82-a9e7-87ef30a9353c/8e2827bc-1824-48a3-a288-8775e4c1c1f8/c22ff2fd-1749-4253-9400-4c08ad22e504"
 storage_version_token = "1796239652707999"
 content_type = "text/html"
+
+[[outputs]]
+id = "76ZYeJ0epN33mAZmkZWLO"
+uri = "file://exports/dogoda-house-1-qr.png"
+type = "image"
+title = "ДОГОДА — QR Будинку 1"
+description = "Відкриває перевірену сторінку Будинку 1 на робочому сайті Maison HD. Передавання замовлень у Poster й онлайн-оплата наразі не готові до наскрізного тесту."
+logical_id = "63a8cd3f-c63e-4cf8-8704-e2e76e0d5103"
+content_hash = "sha256:be6f26d33b13ecce65d58248a874f58d79387ab2a405e864aec171cfb89d7b57"
+size = 6879
+mtime_ms = 1796328207009
+storage_uri = "gcs://replit-rams-assets-kirk/rams/assets/repl:b611ff1f-342c-4c82-a9e7-87ef30a9353c/63a8cd3f-c63e-4cf8-8704-e2e76e0d5103/aff57f69-d1bf-4c40-9e72-3efb6898ab72"
+storage_version_token = "1796328217322181"
+content_type = "image/png"
