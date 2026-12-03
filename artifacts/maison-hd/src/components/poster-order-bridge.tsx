@@ -13,6 +13,8 @@ import { AlertCircle, Info, Loader2, RefreshCw, Save, Send } from "lucide-react"
 type Config = {
   enabled: boolean; spotId: number; tabletId: number; waiterId: number;
   kitchenEnabled: boolean;
+  creationMethod: "orders" | "legacy";
+  qrPaymentLinks: Record<string, string>;
   tableMap: Record<string, number>; productMap: Record<string, number>;
 };
 type View = {
@@ -30,7 +32,7 @@ type Catalog = {
   tables: { table_id: number; table_name: string; spot_id: number }[];
 };
 
-const EMPTY: Config = { enabled: false, kitchenEnabled: false, spotId: 0, tabletId: 0, waiterId: 0, tableMap: {}, productMap: {} };
+const EMPTY: Config = { enabled: false, kitchenEnabled: false, creationMethod: "orders", qrPaymentLinks: {}, spotId: 0, tabletId: 0, waiterId: 0, tableMap: {}, productMap: {} };
 const selCls = "h-9 w-full rounded-md border border-input bg-background px-2 text-sm";
 
 function cleanMap(m: Record<string, number>) {
@@ -53,7 +55,8 @@ export default function PosterOrderBridge({ request }: { request: (path: string,
 
   const apply = (v: View) => {
     setView(v);
-    setCfg({ ...EMPTY, ...v.config, tableMap: { ...(v.config?.tableMap || {}) }, productMap: { ...(v.config?.productMap || {}) } });
+    setCfg({ ...EMPTY, ...v.config, qrPaymentLinks: { ...(v.config?.qrPaymentLinks || {}) },
+      tableMap: { ...(v.config?.tableMap || {}) }, productMap: { ...(v.config?.productMap || {}) } });
   };
 
   const load = async () => {
@@ -86,7 +89,10 @@ export default function PosterOrderBridge({ request }: { request: (path: string,
     if (v) { setError(v); return; }
     setSaving(true); setError(null); setNotice(null);
     try {
-      const body = { enabled: c.enabled, kitchenEnabled: c.enabled && c.kitchenEnabled, spotId: Number(c.spotId) || 0, tabletId: Number(c.tabletId) || 0, waiterId: Number(c.waiterId) || 0, tableMap: cleanMap(c.tableMap), productMap: cleanMap(c.productMap) };
+      const qrPaymentLinks = Object.fromEntries(Object.entries(c.qrPaymentLinks).filter(([, url]) => url.trim()).map(([id, url]) => [id, url.trim()]));
+      const body = { enabled: c.enabled, kitchenEnabled: c.enabled && c.kitchenEnabled, creationMethod: c.creationMethod,
+        qrPaymentLinks, spotId: Number(c.spotId) || 0, tabletId: Number(c.tabletId) || 0, waiterId: Number(c.waiterId) || 0,
+        tableMap: cleanMap(c.tableMap), productMap: cleanMap(c.productMap) };
       apply(await request("/poster/order-bridge", { method: "PUT", body: JSON.stringify(body) }));
       setNotice(c.enabled ? "Збережено. Передачу відкритих рахунків у Poster увімкнено." : "Збережено. Передача замовлень вимкнена.");
     } catch (e: any) { setError(e.message || "Не вдалося зберегти налаштування."); }
@@ -151,8 +157,18 @@ export default function PosterOrderBridge({ request }: { request: (path: string,
           <p>Створює відкритий рахунок у Poster з позиціями замовлення. Оплата та фіскалізація тут не виконуються — рахунок закривається в Poster.</p>
           <p>Бігунки відправляє касовий модуль Poster за налаштуваннями принтерів і підрозділів у Poster. Вебкаса Poster не підтримує фізичний друк бігунків — потрібен встановлений застосунок каси.</p>
           <p>Позиції без зіставлення з товаром Poster не передаються — таке замовлення потрапить на ручну перевірку.</p>
-          <p>Одночасне редагування одного рахунку тут і на касі поки не підтримується. Виявлені зміни на касі призупинять передавання. Модифікатори та розбіжності цін не ігноруються.</p>
-          <p>Перед увімкненням потрібен узгоджений тест на вашій касі: використовується попередній API відкритих рахунків Poster, підтримку якого слід перевірити.</p>
+          <p>Гостьові QR-позиції касир підтверджує в модулі Maison HD усередині встановленої каси Poster. Це не окрема заявка у штатному списку онлайн-замовлень Poster. Офіціанту друге підтвердження не потрібне.</p>
+          <p>Додавання касира зіставлених страв імпортуються назад. Зменшення, модифікатори, знижки та розбіжності цін зупиняють передавання для звірки. Не редагуйте рахунок одночасно в різних інтерфейсах.</p>
+          <p>Перед увімкненням потрібен узгоджений тест на вашій касі. Опублікований сайт і встановлений касовий модуль оновлюються окремо.</p>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="poster-creation-method">Спосіб створення рахунку</Label>
+          <select id="poster-creation-method" className={selCls} value={cfg.creationMethod}
+            onChange={e => setCfg(c => ({ ...c, creationMethod: e.target.value as Config["creationMethod"] }))}>
+            <option value="orders">Документований JSON API /orders</option>
+            <option value="legacy">Попередній API — лише для сумісності</option>
+          </select>
+          <p className="text-xs text-muted-foreground">Після створення окреме читання перевіряє ID та склад рахунку. Невідомий результат не запускає повторне створення.</p>
         </div>
 
         <div className="rounded-lg border p-3 space-y-2">
@@ -192,7 +208,7 @@ export default function PosterOrderBridge({ request }: { request: (path: string,
           {view.localTables.length === 0 ? <p className="text-xs text-muted-foreground">Локальних столів немає.</p> : (
             <div className="divide-y rounded-lg border">
               {view.localTables.map(t => (
-                <div key={t.id} className="flex items-center gap-3 p-2">
+                <div key={t.id} className="flex flex-wrap items-center gap-3 p-2">
                   <span className="flex-1 text-sm truncate">{t.name}</span>
                   <div className="w-56">
                     {remoteTables.length > 0 ? (
@@ -205,6 +221,12 @@ export default function PosterOrderBridge({ request }: { request: (path: string,
                       <Input type="number" min={1} placeholder="table_id" value={cfg.tableMap[t.id] || ""} data-testid={`input-table-${t.id}`}
                         onChange={e => setCfg(c => ({ ...c, tableMap: { ...c.tableMap, [t.id]: num(e.target.value) } }))} />
                     )}
+                  </div>
+                  <div className="w-full">
+                    <Label htmlFor={`poster-qr-${t.id}`} className="text-xs text-muted-foreground">Посилання Poster QR цього місця</Label>
+                    <Input id={`poster-qr-${t.id}`} type="url" placeholder="https://menu.ps.me/…"
+                      value={cfg.qrPaymentLinks[t.id] || ""} data-testid={`input-poster-qr-${t.id}`}
+                      onChange={e => setCfg(c => ({ ...c, qrPaymentLinks: { ...c.qrPaymentLinks, [t.id]: e.target.value } }))} />
                   </div>
                 </div>
               ))}

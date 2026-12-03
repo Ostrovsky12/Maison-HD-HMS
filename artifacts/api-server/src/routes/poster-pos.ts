@@ -5,9 +5,11 @@ import {
   AcknowledgePosterPosBody, AcknowledgePosterPosResponse,
   PollPosterKitchenBody, PollPosterKitchenResponse, ClaimPosterKitchenBody, ClaimPosterKitchenResponse,
   RecordPosterKitchenResultBody, RecordPosterKitchenResultResponse,
+  PollPosterGuestOrdersBody, PollPosterGuestOrdersResponse, AcceptPosterGuestOrderBody, AcceptPosterGuestOrderResponse,
 } from "@workspace/api-zod";
 import { verifyPosSignature, authenticatePos, pollPos, acknowledgePos, PosterPosError } from "../lib/poster-pos-notifications.js";
 import { pollKitchen, claimKitchen, recordKitchen } from "../lib/poster-kitchen.js";
+import { pollGuestOrders, acceptGuestOrder } from "../lib/poster-cashier.js";
 
 const router = Router();
 router.use(rateLimit({ windowMs: 60000, max: 300, standardHeaders: true, legacyHeaders: false }));
@@ -27,6 +29,18 @@ function fail(req: any, res: any, e: unknown) {
   req.log?.warn({ operation: "poster_pos" }, "Poster terminal notification unavailable");
   return res.status(503).json({ error: "Зв’язок із касовим модулем не підтверджено." });
 }
+router.post("/orders/inbox", async (req, res): Promise<void> => {
+  const input = PollPosterGuestOrdersBody.safeParse(req.body);
+  if (!input.success) { res.status(400).json({ error: "Некоректний запит каси." }); return; }
+  try { res.json(PollPosterGuestOrdersResponse.parse(await pollGuestOrders(input.data, input.data.token))); }
+  catch (e) { fail(req, res, e); }
+});
+router.post("/orders/accept", async (req, res): Promise<void> => {
+  const input = AcceptPosterGuestOrderBody.safeParse(req.body);
+  if (!input.success) { res.status(400).json({ error: "Перевірте список підтверджених позицій." }); return; }
+  try { res.json(AcceptPosterGuestOrderResponse.parse(await acceptGuestOrder(input.data, input.data.token, input.data))); }
+  catch (e) { fail(req, res, e); }
+});
 router.post("/kitchen/poll", async (req, res): Promise<void> => {
   const input = PollPosterKitchenBody.safeParse(req.body);
   if (!input.success) { res.status(400).json({ error: "Некоректний запит каси." }); return; }

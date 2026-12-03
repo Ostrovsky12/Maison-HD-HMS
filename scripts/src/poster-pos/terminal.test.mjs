@@ -9,7 +9,7 @@ const token = `1.${"a".repeat(64)}`;
 const key = "maison-pos-v1:fixture-account:1:2";
 const notice = { id: 10, orderId: 100, point: "Будинки · №1", total: 300, delivered: false };
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
-function harness({ storage = new Map([[key, token]]), failShow = false, failAck = false, unauthorized = false } = {}) {
+function harness({ storage = new Map([[key, token]]), failShow = false, failAck = false, unauthorized = false, guestOrders = [] } = {}) {
   const requests = [], displays = [], timers = [], intervals = [];
   const element = () => ({ children: [], append(...children) { this.children.push(...children); },
     appendChild(child) { this.children.push(child); return child; }, replaceChildren(...children) { this.children = children; },
@@ -25,6 +25,8 @@ function harness({ storage = new Map([[key, token]]), failShow = false, failAck 
       requests.push({ url, data: options.data });
       if (unauthorized) { callback({ code: 403, result: JSON.stringify({ error: "Revoked" }) }); return; }
       if (url.endsWith("/kitchen/poll")) callback({ code: 200, result: JSON.stringify({ enabled: false, jobs: [] }) });
+      else if (url.endsWith("/orders/inbox")) callback({ code: 200, result: JSON.stringify({ enabled: true, orders: guestOrders }) });
+      else if (url.endsWith("/orders/accept")) callback({ code: 200, result: JSON.stringify({ releasedCount: 1, posterManaged: true, message: "Передано в Poster" }) });
       else if (url.endsWith("/poll")) callback({ code: 200, result: JSON.stringify({ notifications: [notice] }) });
       else if (url.endsWith("/ack")) callback({ code: failAck ? 503 : 200, result: JSON.stringify(failAck ? { error: "Offline" } : { ok: true }) });
     },
@@ -43,10 +45,10 @@ test("shows native notification, acknowledges display, and never invokes payment
   assert.equal(h.displays.length, 1);
   assert.match(h.displays[0].message, /300\.00 ₴/);
   assert.match(h.displays[0].message, /Це не оплата/);
-  assert.deepEqual(JSON.parse(JSON.stringify(h.requests[1].data)), {
+  assert.deepEqual(JSON.parse(JSON.stringify(h.requests.find(r => r.url.endsWith("/ack")).data)), {
     account: "fixture-account", spotId: 1, tabletId: 2, token, id: 10, posterNotificationId: 345,
   });
-  assert.ok(h.requests.every(r => /\/(poll|ack)$/.test(r.url)));
+  assert.ok(h.requests.every(r => /\/(poll|ack|orders\/inbox)$/.test(r.url)));
   h.interval(); await flush();
   assert.equal(h.displays.length, 1);
 });
@@ -74,4 +76,20 @@ test("revoked access drops the terminal credential and stops polling", async () 
 test("an unpaired register never fetches another register's inbox", async () => {
   const h = harness({ storage: new Map([["maison-pos-v1:other-account:1:2", token]]) }); await flush();
   assert.equal(h.requests.length, 0);
+});
+test("cashier explicitly accepts the reviewed QR snapshot, never from background polling", async () => {
+  const guest = { orderId: 7, point: "Будинок 1", revision: "b".repeat(64),
+    items: [{ id: 11, name: "Суп", quantity: 1, price: 80, notes: "Без солі" }] };
+  const h = harness({ guestOrders: [guest] }); await flush();
+  assert.equal(h.requests.filter(r => r.url.endsWith("/orders/accept")).length, 0);
+  const walk = n => [n, ...(n.children || []).flatMap(walk)];
+  const accept = walk(h.root).find(n => n.textContent === "Підтвердити й передати в рахунок Poster");
+  assert.ok(accept);
+  await accept.onclick(); await flush();
+  const calls = h.requests.filter(r => r.url.endsWith("/orders/accept"));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].data)), {
+    account: "fixture-account", spotId: 1, tabletId: 2, token,
+    orderId: 7, revision: guest.revision, itemIds: [11],
+  });
 });

@@ -470,7 +470,7 @@ ${cfg.footer_text ? `<hr/><div class="c sm">${cfg.footer_text}</div>` : ""}
             {confirmGuest.isError && <p role="alert" className="text-sm text-red-700">{(confirmGuest.error as Error).message}</p>}
             {data?.posterManaged ? (
               <p className="text-sm text-amber-950" data-testid="text-qr-poster-acceptance">
-                QR-замовлення має прийматися на касі Poster. Передавання QR на касу ще не підключене; підтвердження тут недоступне.
+                QR-позиції підтверджує касир у модулі Maison HD на касовому планшеті Poster. Тут повторне підтвердження не потрібне.
               </p>
             ) : <button type="button" data-testid="button-confirm-qr-order"
               disabled={confirmGuest.isPending || pendingGuestItems.length === 0}
@@ -507,7 +507,7 @@ ${cfg.footer_text ? `<hr/><div class="c sm">${cfg.footer_text}</div>` : ""}
         {order.status !== "cancelled" && activeItems.length > 0 && order.status !== "billed" && (
           <>
             {/* Split & Merge row */}
-            <div className="grid grid-cols-2 gap-2">
+            {!data?.posterManaged && <div className="grid grid-cols-2 gap-2">
               <button
                 onClick={() => { setSplitSelected(new Set()); setShowSplit(true); }}
                 className="py-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 font-semibold text-sm active:scale-95 transition-transform flex items-center justify-center gap-1.5">
@@ -518,23 +518,12 @@ ${cfg.footer_text ? `<hr/><div class="c sm">${cfg.footer_text}</div>` : ""}
                 className="py-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold text-sm active:scale-95 transition-transform flex items-center justify-center gap-1.5">
                 <Layers className="w-4 h-4" /> Об'єднати
               </button>
-            </div>
+            </div>}
 
             {/* Print / QR row */}
-            <div className="grid grid-cols-3 gap-2">
-              <button onClick={printBill}
-                className="py-3 rounded-2xl bg-gray-50 border border-gray-200 text-gray-700 font-semibold text-sm active:scale-95 transition-transform flex items-center justify-center gap-1.5">
-                <Printer className="w-4 h-4" /> Рахунок
-              </button>
-              <button onClick={() => setQrMode("bill")}
-                className="py-3 rounded-2xl bg-blue-50 border border-blue-200 text-blue-700 font-semibold text-sm active:scale-95 transition-transform flex items-center justify-center gap-1.5">
-                <QrCode className="w-4 h-4" /> QR Рах.
-              </button>
-              <button onClick={() => setQrMode("pay")}
-                className="py-3 rounded-2xl bg-green-50 border border-green-200 text-green-700 font-semibold text-sm active:scale-95 transition-transform flex items-center justify-center gap-1.5">
-                <CreditCard className="w-4 h-4" /> QR Опл.
-              </button>
-            </div>
+            <p className="rounded-xl border bg-muted/30 p-3 text-sm text-muted-foreground">
+              Оплата та причек — на касі. Гість також може перейти до оплати зі свого QR-меню.
+            </p>
           </>
         )}
 

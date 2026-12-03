@@ -151,6 +151,8 @@ import type {
   PayInvoiceRequest,
   Payment,
   PosterDispatchResponse,
+  PosterGuestAcceptance,
+  PosterGuestInbox,
   PosterKitchenClaim,
   PosterKitchenInbox,
   PosterKitchenPermit,
@@ -166,6 +168,7 @@ import type {
   PosterPosInbox,
   PosterPosPairing,
   PosterPosSession,
+  PosterQrRedirect,
   PreviewPosterMenuImport200,
   PricingPreview,
   Property,
@@ -206,6 +209,249 @@ type AwaitedInput<T> = PromiseLike<T> | T;
 type Awaited<O> = O extends AwaitedInput<infer T> ? T : never;
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
+
+export const getPollPosterGuestOrdersUrl = () => {
+  return `/api/poster-pos/orders/inbox`;
+};
+
+export const pollPosterGuestOrders = async (
+  posterPosSession: PosterPosSession,
+  options?: RequestInit,
+): Promise<PosterGuestInbox> => {
+  return customFetch<PosterGuestInbox>(getPollPosterGuestOrdersUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(posterPosSession),
+  });
+};
+
+export const getPollPosterGuestOrdersMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof pollPosterGuestOrders>>,
+    TError,
+    { data: BodyType<PosterPosSession> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof pollPosterGuestOrders>>,
+  TError,
+  { data: BodyType<PosterPosSession> },
+  TContext
+> => {
+  const mutationKey = ["pollPosterGuestOrders"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof pollPosterGuestOrders>>,
+    { data: BodyType<PosterPosSession> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return pollPosterGuestOrders(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PollPosterGuestOrdersMutationResult = NonNullable<
+  Awaited<ReturnType<typeof pollPosterGuestOrders>>
+>;
+export type PollPosterGuestOrdersMutationBody = BodyType<PosterPosSession>;
+export type PollPosterGuestOrdersMutationError = ErrorType<unknown>;
+
+export const usePollPosterGuestOrders = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof pollPosterGuestOrders>>,
+    TError,
+    { data: BodyType<PosterPosSession> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof pollPosterGuestOrders>>,
+  TError,
+  { data: BodyType<PosterPosSession> },
+  TContext
+> => {
+  return useMutation(getPollPosterGuestOrdersMutationOptions(options));
+};
+
+export const getAcceptPosterGuestOrderUrl = () => {
+  return `/api/poster-pos/orders/accept`;
+};
+
+export const acceptPosterGuestOrder = async (
+  posterGuestAcceptance: PosterGuestAcceptance,
+  options?: RequestInit,
+): Promise<FbOrderDispatchResult> => {
+  return customFetch<FbOrderDispatchResult>(getAcceptPosterGuestOrderUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(posterGuestAcceptance),
+  });
+};
+
+export const getAcceptPosterGuestOrderMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof acceptPosterGuestOrder>>,
+    TError,
+    { data: BodyType<PosterGuestAcceptance> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof acceptPosterGuestOrder>>,
+  TError,
+  { data: BodyType<PosterGuestAcceptance> },
+  TContext
+> => {
+  const mutationKey = ["acceptPosterGuestOrder"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof acceptPosterGuestOrder>>,
+    { data: BodyType<PosterGuestAcceptance> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return acceptPosterGuestOrder(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type AcceptPosterGuestOrderMutationResult = NonNullable<
+  Awaited<ReturnType<typeof acceptPosterGuestOrder>>
+>;
+export type AcceptPosterGuestOrderMutationBody =
+  BodyType<PosterGuestAcceptance>;
+export type AcceptPosterGuestOrderMutationError = ErrorType<unknown>;
+
+export const useAcceptPosterGuestOrder = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof acceptPosterGuestOrder>>,
+    TError,
+    { data: BodyType<PosterGuestAcceptance> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof acceptPosterGuestOrder>>,
+  TError,
+  { data: BodyType<PosterGuestAcceptance> },
+  TContext
+> => {
+  return useMutation(getAcceptPosterGuestOrderMutationOptions(options));
+};
+
+export const getPreparePosterQrPaymentUrl = (slug: string, id: number) => {
+  return `/api/fb/public/service-points/${slug}/${id}/poster-payment`;
+};
+
+export const preparePosterQrPayment = async (
+  slug: string,
+  id: number,
+  fbCashPaymentRequest: FbCashPaymentRequest,
+  options?: RequestInit,
+): Promise<PosterQrRedirect> => {
+  return customFetch<PosterQrRedirect>(getPreparePosterQrPaymentUrl(slug, id), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(fbCashPaymentRequest),
+  });
+};
+
+export const getPreparePosterQrPaymentMutationOptions = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof preparePosterQrPayment>>,
+    TError,
+    { slug: string; id: number; data: BodyType<FbCashPaymentRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof preparePosterQrPayment>>,
+  TError,
+  { slug: string; id: number; data: BodyType<FbCashPaymentRequest> },
+  TContext
+> => {
+  const mutationKey = ["preparePosterQrPayment"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof preparePosterQrPayment>>,
+    { slug: string; id: number; data: BodyType<FbCashPaymentRequest> }
+  > = (props) => {
+    const { slug, id, data } = props ?? {};
+
+    return preparePosterQrPayment(slug, id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PreparePosterQrPaymentMutationResult = NonNullable<
+  Awaited<ReturnType<typeof preparePosterQrPayment>>
+>;
+export type PreparePosterQrPaymentMutationBody = BodyType<FbCashPaymentRequest>;
+export type PreparePosterQrPaymentMutationError = ErrorType<void>;
+
+export const usePreparePosterQrPayment = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof preparePosterQrPayment>>,
+    TError,
+    { slug: string; id: number; data: BodyType<FbCashPaymentRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof preparePosterQrPayment>>,
+  TError,
+  { slug: string; id: number; data: BodyType<FbCashPaymentRequest> },
+  TContext
+> => {
+  return useMutation(getPreparePosterQrPaymentMutationOptions(options));
+};
 
 export const getGetPosterPosNotificationsUrl = () => {
   return `/api/poster/pos-notifications`;

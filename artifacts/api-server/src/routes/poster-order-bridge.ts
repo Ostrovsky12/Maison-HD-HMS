@@ -5,6 +5,7 @@ import { bridgeAccount, bridgeCall, dispatchPosterOrder } from "../lib/poster-or
 import { visiblePosterDiagnostic } from "../lib/poster-diagnostics.js";
 import { visibleKitchen, kitchenTerminalReady } from "../lib/poster-kitchen.js";
 import { posChannelOnline } from "../lib/poster-pos-notifications.js";
+import { posterQrUrl } from "../lib/poster-qr-payment.js";
 
 const router = Router();
 const input = UpdatePosterOrderBridgeBody;
@@ -59,6 +60,10 @@ router.put("/", async (req: any, res) => {
     const { account } = await bridgeAccount(orgId);
     const local = await view(orgId);
     const config = parsed.data;
+    if (Object.entries(config.qrPaymentLinks || {}).some(([id, url]) =>
+      !local.localTables.some(t => String(t.id) === id) || !config.tableMap[id] || !posterQrUrl(url))) {
+      return res.status(400).json({ error: "Посилання оплати має бути HTTPS-посиланням столу Poster QR (ps.me), зіставленого з місцем цього закладу." });
+    }
     if (Object.keys(config.tableMap).some(id => !local.localTables.some(t => String(t.id) === id))
       || Object.keys(config.productMap).some(id => !local.localItems.some(t => String(t.id) === id))) {
       return res.status(400).json({ error: "Не можна зіставити дані іншого закладу." });

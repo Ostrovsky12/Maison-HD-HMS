@@ -10,6 +10,8 @@ export type ServiceBill = {
   items: { id: number; name: string; quantity: number; total: number; awaitingAcceptance: boolean; released: boolean }[];
   paymentAvailable: boolean;
   paymentMessage: string;
+  paymentProvider?: "poster" | "maison_hd";
+  posterPaymentAvailable?: boolean;
   cashRequestAvailable?: boolean;
   cashRequestPending?: boolean;
    cashRequestDestination?: "maison_hd" | "poster";
@@ -26,6 +28,14 @@ function isLiqpayUrl(raw: unknown): raw is string {
   try {
     const u = new URL(raw);
     return u.protocol === "https:" && (u.hostname === "www.liqpay.ua" || u.hostname === "liqpay.ua");
+  } catch { return false; }
+}
+function isPosterUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" && !u.username && !u.password && !u.port
+      && (u.hostname === "ps.me" || u.hostname.endsWith(".ps.me")) && u.pathname !== "/";
   } catch { return false; }
 }
 
@@ -75,11 +85,12 @@ export function QrServiceBill({ orgSlug, tableId, onBill }: {
    }, [bill?.order?.id, bill?.order?.totalAmount]);
 
   const cash = method === "cash";
+  const poster = bill?.paymentProvider === "poster";
   const baseKopecks = Math.round((bill?.order?.totalAmount ?? 0) * 100);
   const tipKopecks = cash ? 0 : Math.round(baseKopecks * tipPct / 100);
   const paymentBlocked = cash
     ? !bill?.cashRequestAvailable || bill?.cashRequestPending || !!cashMessage
-    : !bill?.paymentAvailable || (tipPct > 0 && !bill?.tipsAvailable);
+    : poster ? !bill?.posterPaymentAvailable : !bill?.paymentAvailable || (tipPct > 0 && !bill?.tipsAvailable);
 
   const pay = async () => {
     if (!bill?.order || paymentBlocked || paying) return;
@@ -88,12 +99,13 @@ export function QrServiceBill({ orgSlug, tableId, onBill }: {
     try {
       const endpoint = cash
         ? `/fb/public/service-points/${encodeURIComponent(orgSlug)}/${encodeURIComponent(tableId)}/cash-request`
+        : poster ? `/fb/public/service-points/${encodeURIComponent(orgSlug)}/${encodeURIComponent(tableId)}/poster-payment`
         : "/fb/public/liqpay-checkout";
       const r = await fetch(`${API_ROOT}${endpoint}`, {
         method: "POST",
         cache: "no-store",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(cash
+        body: JSON.stringify(cash || poster
           ? { expectedOrderId: bill.order.id, expectedTotal: bill.order.totalAmount }
           : { orgSlug, tableId: Number(tableId), expectedOrderId: bill.order.id, expectedTotal: bill.order.totalAmount, tipPct }),
       });
@@ -105,7 +117,7 @@ export function QrServiceBill({ orgSlug, tableId, onBill }: {
         void load();
         return;
       }
-      if (!isLiqpayUrl(d.url)) throw new Error("Некоректне посилання на оплату");
+      if (poster ? !isPosterUrl(d.url) : !isLiqpayUrl(d.url)) throw new Error("Некоректне посилання на оплату");
       window.location.assign(d.url);
     } catch (e) {
       setPayError((e as Error).message);
@@ -134,7 +146,7 @@ export function QrServiceBill({ orgSlug, tableId, onBill }: {
     <section className="mx-5 mb-4 rounded-2xl bg-white border border-stone-100 shadow-sm px-4 py-3" data-testid="section-service-bill">
       <div className="flex items-baseline justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-[11px] uppercase tracking-wider text-[#7A756D] font-semibold truncate" data-testid="text-bill-group">{p.groupName || "Без групи"}</div>
+          <div className="text-[11px] uppercase tracking-wider text-[#7A756D] font-semibold truncate" data-testid="text-bill-group">{p.groupName || p.location || "Місце обслуговування"}</div>
           <div className="font-serif text-[#2D2A26] text-lg leading-tight" data-testid="text-bill-point">№{p.number}{p.location ? ` · ${p.location}` : ""}</div>
         </div>
         {bill.order && <div className="font-serif text-[#A37346] text-lg shrink-0" data-testid="text-bill-total">{money(bill.order.totalAmount)}</div>}
@@ -163,12 +175,12 @@ export function QrServiceBill({ orgSlug, tableId, onBill }: {
                   <input type="radio" name={`bill-method-${tableId}`} value={value} checked={method === value}
                     onChange={() => { setMethod(value); setTipPct(0); setPayError(null); }}
                     data-testid={`radio-payment-${value}`} className="mr-2 accent-[#A37346]" />
-                  {value === "liqpay" ? "LiqPay" : "Готівкою"}
+                  {value === "liqpay" ? (poster ? "Poster QR" : "LiqPay") : "Готівкою"}
                 </label>
               ))}
             </div>
           </fieldset>
-          {!cash && <fieldset className="mt-3" disabled={paying}>
+          {!cash && !poster && <fieldset className="mt-3" disabled={paying}>
             <legend className="text-sm font-medium text-[#2D2A26]">Чайові офіціанту</legend>
             <div className="grid grid-cols-4 gap-1.5 mt-2">
               {[0, 10, 15, 20].map(pct => <button key={pct} type="button" aria-pressed={tipPct === pct}
@@ -197,7 +209,7 @@ export function QrServiceBill({ orgSlug, tableId, onBill }: {
             {paying ? <Loader2 className="w-4 h-4 animate-spin" /> : cash ? <Banknote className="w-4 h-4" /> : <CreditCard className="w-4 h-4" />}
              {cash ? (cashMessage || bill.cashRequestPending
                ? bill.cashRequestDelivery === "delivered" ? "Сповіщення показано в Poster" : "Очікуємо підтвердження Poster"
-               : "Розрахуватися готівкою") : "Перейти до LiqPay"}
+               : "Розрахуватися готівкою") : poster ? "Перейти до оплати в Poster" : "Перейти до LiqPay"}
           </button>
            {cashMessage && <p className="mt-2 text-xs text-green-800 text-center" role="status" data-testid="text-cash-request-success">{bill.cashRequestPending ? bill.cashRequestMessage : cashMessage}</p>}
            {!cash && bill.paymentMessage && <p className="mt-2 text-xs text-[#7A756D] text-center" data-testid="text-bill-payment-message">{bill.paymentMessage}</p>}

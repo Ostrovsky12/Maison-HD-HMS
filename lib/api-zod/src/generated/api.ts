@@ -7,6 +7,95 @@
  */
 import * as zod from "zod";
 
+export const pollPosterGuestOrdersBodyAccountRegExp = new RegExp(
+  "^[a-z0-9][a-z0-9-]{0,99}$",
+);
+
+export const pollPosterGuestOrdersBodyTokenMax = 120;
+
+export const PollPosterGuestOrdersBody = zod.object({
+  account: zod.string().regex(pollPosterGuestOrdersBodyAccountRegExp),
+  spotId: zod.number().min(1),
+  tabletId: zod.number().min(1),
+  token: zod.string().max(pollPosterGuestOrdersBodyTokenMax),
+});
+
+export const pollPosterGuestOrdersResponseOrdersItemRevisionRegExp = new RegExp(
+  "^[a-f0-9]{64}$",
+);
+
+export const PollPosterGuestOrdersResponse = zod.object({
+  enabled: zod.boolean(),
+  orders: zod.array(
+    zod.object({
+      orderId: zod.number().min(1),
+      point: zod.string(),
+      revision: zod
+        .string()
+        .regex(pollPosterGuestOrdersResponseOrdersItemRevisionRegExp),
+      items: zod.array(
+        zod.object({
+          id: zod.number().min(1),
+          name: zod.string(),
+          quantity: zod.number(),
+          price: zod.number(),
+          notes: zod.string().nullable(),
+        }),
+      ),
+    }),
+  ),
+});
+
+export const acceptPosterGuestOrderBodyAccountRegExp = new RegExp(
+  "^[a-z0-9][a-z0-9-]{0,99}$",
+);
+
+export const acceptPosterGuestOrderBodyTokenMax = 120;
+
+export const acceptPosterGuestOrderBodyRevisionRegExp = new RegExp(
+  "^[a-f0-9]{64}$",
+);
+
+export const acceptPosterGuestOrderBodyItemIdsMax = 100;
+
+export const AcceptPosterGuestOrderBody = zod.object({
+  account: zod.string().regex(acceptPosterGuestOrderBodyAccountRegExp),
+  spotId: zod.number().min(1),
+  tabletId: zod.number().min(1),
+  token: zod.string().max(acceptPosterGuestOrderBodyTokenMax),
+  orderId: zod.number().min(1),
+  revision: zod.string().regex(acceptPosterGuestOrderBodyRevisionRegExp),
+  itemIds: zod
+    .array(zod.number().min(1))
+    .min(1)
+    .max(acceptPosterGuestOrderBodyItemIdsMax),
+});
+
+export const AcceptPosterGuestOrderResponse = zod.object({
+  releasedCount: zod.number(),
+  posterManaged: zod.boolean(),
+  message: zod.string(),
+});
+
+export const PreparePosterQrPaymentParams = zod.object({
+  slug: zod.coerce.string().min(1),
+  id: zod.coerce.number().min(1),
+});
+
+export const preparePosterQrPaymentBodyExpectedTotalExclusiveMin = 0;
+
+export const PreparePosterQrPaymentBody = zod.object({
+  expectedOrderId: zod.number().min(1),
+  expectedTotal: zod
+    .number()
+    .gt(preparePosterQrPaymentBodyExpectedTotalExclusiveMin),
+});
+
+export const PreparePosterQrPaymentResponse = zod.object({
+  url: zod.string(),
+  message: zod.string(),
+});
+
 export const GetPosterPosNotificationsResponse = zod.object({
   enabled: zod.boolean(),
   online: zod.boolean(),
@@ -214,6 +303,8 @@ export const GetFbServicePointBillResponse = zod.object({
   ]),
   paymentAvailable: zod.boolean(),
   paymentMessage: zod.string(),
+  paymentProvider: zod.enum(["poster", "maison_hd"]).optional(),
+  posterPaymentAvailable: zod.boolean().optional(),
   cashRequestAvailable: zod.boolean().optional(),
   cashRequestPending: zod.boolean().optional(),
   cashRequestDestination: zod.enum(["maison_hd", "poster"]).optional(),
@@ -2315,6 +2406,9 @@ export const GetPosterOrderBridgeResponse = zod.object({
 });
 
 export const updatePosterOrderBridgeBodyKitchenEnabledDefault = false;
+export const updatePosterOrderBridgeBodyCreationMethodDefault = `orders`;
+export const updatePosterOrderBridgeBodyQrPaymentLinksMaxOne = 2048;
+
 export const updatePosterOrderBridgeBodySpotIdMin = 0;
 
 export const updatePosterOrderBridgeBodyTabletIdMin = 0;
@@ -2326,6 +2420,15 @@ export const UpdatePosterOrderBridgeBody = zod.object({
   kitchenEnabled: zod
     .boolean()
     .default(updatePosterOrderBridgeBodyKitchenEnabledDefault),
+  creationMethod: zod
+    .enum(["orders", "legacy"])
+    .default(updatePosterOrderBridgeBodyCreationMethodDefault),
+  qrPaymentLinks: zod
+    .record(
+      zod.string(),
+      zod.string().max(updatePosterOrderBridgeBodyQrPaymentLinksMaxOne),
+    )
+    .optional(),
   spotId: zod.number().min(updatePosterOrderBridgeBodySpotIdMin),
   tabletId: zod.number().min(updatePosterOrderBridgeBodyTabletIdMin),
   waiterId: zod.number().min(updatePosterOrderBridgeBodyWaiterIdMin),
@@ -2377,6 +2480,7 @@ export const GetPosterOrderBridgeOrderResponse = zod.object({
         .object({
           operation: zod.enum([
             "unknown",
+            "orders",
             "menu.getProducts",
             "dash.getTransaction",
             "spots.getSpots",
@@ -2461,6 +2565,7 @@ export const SendPosterOrderBridgeOrderResponse = zod.object({
         .object({
           operation: zod.enum([
             "unknown",
+            "orders",
             "menu.getProducts",
             "dash.getTransaction",
             "spots.getSpots",

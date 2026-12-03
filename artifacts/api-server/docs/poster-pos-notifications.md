@@ -1,7 +1,11 @@
 # Maison HD — cash requests on the Poster register
 
-This module only displays cash-settlement requests. It does not create an incoming
-order, modify a Poster bill, collect money, fiscalize, print, or move tips.
+This module displays cash-settlement requests and provides explicit cashier
+acceptance of guest QR item snapshots inside the installed Poster register.
+Acceptance commits only the reviewed item IDs before the server's opt-in bridge
+submits them to a shared Poster bill. This is NOT the native Poster incoming-orders
+screen. It does not collect money, independently fiscalize, close a Poster bill,
+or move tips. Opt-in kitchen dispatch is a separate, journaled operation.
 
 ## Installation sequence
 
@@ -52,12 +56,19 @@ order, modify a Poster bill, collect money, fiscalize, print, or move tips.
 - Failed ACKs reuse the stored native notification ID rather than display again.
   A crash exactly between SDK display and local receipt persistence can still
   duplicate a visual notice; it cannot duplicate a bill or financial operation.
-- Cashier actions and bill closure remain in Poster. This module does not yet
-  synchronize independently created/edited/closed Poster bills into Maison HD.
-  If a bill is closed only in Poster while the local bill stays open, local
-  notifications require reconciliation; do not claim two-way settlement sync.
+- Cashier actions and bill closure remain in Poster. The bridge can import
+  unambiguous additive edits to already-linked receipts and mirror a verified
+  fully paid closure without a second money, fiscal or stock operation.
+  Independently created, unlinked cashier bills are not imported automatically.
+  Reductions, modifiers, discounts, partial payments, unresolved kitchen commands
+  and closure with outstanding drafts require reconciliation rather than guessing.
 - No physical printer delivery or successful live terminal installation has been
   inferred from fixture tests.
+
+## Pilot activation
+
+See `poster-house1-pilot.md` for the exact remaining production steps and the
+distinction between application code readiness and physical register readiness.
 
 ## Official references
 

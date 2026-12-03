@@ -15,6 +15,10 @@ const getOrg = (req: any): number => req.user?.organizationId;
 // Phase-one bridge owns open orders only. Never independently pay/fiscalize,
 // split, merge or close a managed bill while its Poster account remains open.
 router.use("/orders/:id", requireAuth, async (req: any, res, next) => {
+  if (req.method === "POST" && /^\/(pay|return)\/?$/.test(req.path)
+    && !["owner", "admin", "super_admin", "manager", "cashier"].includes(req.user?.role)) {
+    return res.status(403).json({ error: "Оплата та повернення доступні тільки на касі касиру або керівнику." });
+  }
   const destructive = req.method === "DELETE"
     || (req.method === "POST" && /^\/(pay|return|split|merge)\/?$/.test(req.path))
     || (req.method === "PATCH" && (["billed", "cancelled"].includes(req.body?.status) || req.body?.paidAmount !== undefined));
@@ -901,6 +905,9 @@ router.post("/orders/:id/confirm-guest-items", requireAuth, async (req: any, res
     res.status(400).json({ error: "Перевірте список страв для підтвердження." }); return;
   }
   try {
+    if (await isPosterManagedOrder(getOrg(req), orderId)) {
+      res.status(409).json({ error: "Ці QR-позиції підтверджує касир у модулі Maison HD на касі Poster." }); return;
+    }
     const result = await confirmGuestItems(getOrg(req), orderId, req.user.userId, parsed.data.itemIds);
     res.json({ confirmedCount: result.confirmedCount });
   }

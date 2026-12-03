@@ -5,12 +5,16 @@
  * HMS - Hotel Management System API
  * OpenAPI spec version: 0.1.0
  */
+import type { PosterOrderBridgeInputCreationMethod } from "./posterOrderBridgeInputCreationMethod";
 import type { PosterOrderBridgeInputProductMap } from "./posterOrderBridgeInputProductMap";
+import type { PosterOrderBridgeInputQrPaymentLinks } from "./posterOrderBridgeInputQrPaymentLinks";
 import type { PosterOrderBridgeInputTableMap } from "./posterOrderBridgeInputTableMap";
 
 export interface PosterOrderBridgeInput {
   enabled: boolean;
   kitchenEnabled?: boolean;
+  creationMethod?: PosterOrderBridgeInputCreationMethod;
+  qrPaymentLinks?: PosterOrderBridgeInputQrPaymentLinks;
   /** @minimum 0 */
   spotId: number;
   /** @minimum 0 */

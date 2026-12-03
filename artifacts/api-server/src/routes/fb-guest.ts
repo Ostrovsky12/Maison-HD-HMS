@@ -688,6 +688,9 @@ router.patch("/public/guest-orders/:id/accept", requireAuth, async (req: any, re
     return res.status(400).json({ error: "Оновіть замовлення й передайте лише перевірені позиції." });
   }
   try {
+    if (await isPosterManagedOrder(orgId, orderId)) {
+      return res.status(409).json({ error: "Ці QR-позиції підтверджує касир у модулі Maison HD на касі Poster." });
+    }
     const approval = await confirmGuestItems(orgId, orderId, req.user.userId, parsed.data.itemIds);
     const { rows } = await pool.query(
       `SELECT o.*, ft.number AS table_number, ft.location AS table_location FROM fb_orders o

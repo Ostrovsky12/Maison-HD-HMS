@@ -76,6 +76,55 @@ export interface PosterPosInbox {
   notifications: PosterPosCashNotice[];
 }
 
+export interface PosterGuestItem {
+  /** @minimum 1 */
+  id: number;
+  name: string;
+  quantity: number;
+  price: number;
+  /** @nullable */
+  notes: string | null;
+}
+
+export interface PosterGuestSnapshot {
+  /** @minimum 1 */
+  orderId: number;
+  point: string;
+  /** @pattern ^[a-f0-9]{64}$ */
+  revision: string;
+  items: PosterGuestItem[];
+}
+
+export interface PosterGuestInbox {
+  enabled: boolean;
+  orders: PosterGuestSnapshot[];
+}
+
+export interface PosterGuestAcceptance {
+  /** @pattern ^[a-z0-9][a-z0-9-]{0,99}$ */
+  account: string;
+  /** @minimum 1 */
+  spotId: number;
+  /** @minimum 1 */
+  tabletId: number;
+  /** @maxLength 120 */
+  token: string;
+  /** @minimum 1 */
+  orderId: number;
+  /** @pattern ^[a-f0-9]{64}$ */
+  revision: string;
+  /**
+   * @minItems 1
+   * @maxItems 100
+   */
+  itemIds: number[];
+}
+
+export interface PosterQrRedirect {
+  url: string;
+  message: string;
+}
+
 export type PosterKitchenJobQuantities = { [key: string]: number };
 
 export type PosterKitchenJobPrices = { [key: string]: number };
@@ -152,6 +201,14 @@ export interface PosterPosAckResult {
   ok: boolean;
 }
 
+export type FbServicePointBillPaymentProvider =
+  (typeof FbServicePointBillPaymentProvider)[keyof typeof FbServicePointBillPaymentProvider];
+
+export const FbServicePointBillPaymentProvider = {
+  poster: "poster",
+  maison_hd: "maison_hd",
+} as const;
+
 export type FbServicePointBillCashRequestDestination =
   (typeof FbServicePointBillCashRequestDestination)[keyof typeof FbServicePointBillCashRequestDestination];
 
@@ -200,6 +257,8 @@ export interface FbServicePointBill {
   order: FbServiceBillSummary | null;
   paymentAvailable: boolean;
   paymentMessage: string;
+  paymentProvider?: FbServicePointBillPaymentProvider;
+  posterPaymentAvailable?: boolean;
   cashRequestAvailable?: boolean;
   cashRequestPending?: boolean;
   cashRequestDestination?: FbServicePointBillCashRequestDestination;
@@ -1148,6 +1207,7 @@ export type PosterDispatchDiagnosticOperation =
 
 export const PosterDispatchDiagnosticOperation = {
   unknown: "unknown",
+  orders: "orders",
   menugetProducts: "menu.getProducts",
   dashgetTransaction: "dash.getTransaction",
   spotsgetSpots: "spots.getSpots",
@@ -1231,6 +1291,16 @@ export interface PosterDispatchResponse {
   printSupported: boolean;
 }
 
+export type PosterOrderBridgeInputCreationMethod =
+  (typeof PosterOrderBridgeInputCreationMethod)[keyof typeof PosterOrderBridgeInputCreationMethod];
+
+export const PosterOrderBridgeInputCreationMethod = {
+  orders: "orders",
+  legacy: "legacy",
+} as const;
+
+export type PosterOrderBridgeInputQrPaymentLinks = { [key: string]: string };
+
 export type PosterOrderBridgeInputTableMap = { [key: string]: number };
 
 export type PosterOrderBridgeInputProductMap = { [key: string]: number };
@@ -1238,6 +1308,8 @@ export type PosterOrderBridgeInputProductMap = { [key: string]: number };
 export interface PosterOrderBridgeInput {
   enabled: boolean;
   kitchenEnabled?: boolean;
+  creationMethod?: PosterOrderBridgeInputCreationMethod;
+  qrPaymentLinks?: PosterOrderBridgeInputQrPaymentLinks;
   /** @minimum 0 */
   spotId: number;
   /** @minimum 0 */

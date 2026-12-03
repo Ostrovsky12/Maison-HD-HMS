@@ -4,15 +4,28 @@ import { canConfirmGuestItems } from "../lib/fb-guest-confirmation.js";
 import { ServicePointError, resolveServicePoint, openServicePoint, releaseStaffItems, readServicePointBill, requestCashPayment, sharedQrPaymentReadiness } from "../lib/fb-service-points.js";
 import rateLimit from "express-rate-limit";
 import { isPosterManagedOrder, dispatchPosterOrder } from "../lib/poster-order-bridge.js";
+import { posterPaymentReadiness, preparePosterPayment } from "../lib/poster-qr-payment.js";
 import {
   ResolveFbServicePointBody, ResolveFbServicePointResponse,
   OpenFbServicePointParams, OpenFbServicePointBody, OpenFbServicePointResponse,
   DispatchFbOrderItemsParams, DispatchFbOrderItemsBody, DispatchFbOrderItemsResponse,
   GetFbServicePointBillParams, GetFbServicePointBillResponse,
   RequestFbCashPaymentParams, RequestFbCashPaymentBody, RequestFbCashPaymentResponse,
+  PreparePosterQrPaymentParams, PreparePosterQrPaymentBody, PreparePosterQrPaymentResponse,
 } from "@workspace/api-zod";
 
 const router = Router();
+router.post("/public/service-points/:slug/:id/poster-payment",
+  rateLimit({ windowMs: 60000, max: 15, standardHeaders: true, legacyHeaders: false }),
+  async (req, res): Promise<void> => {
+    const params = PreparePosterQrPaymentParams.safeParse(req.params);
+    const body = PreparePosterQrPaymentBody.safeParse(req.body);
+    if (!params.success || !body.success) { res.status(400).json({ error: "Перевірте місце та рахунок." }); return; }
+    res.setHeader("Cache-Control", "no-store");
+    try { res.json(PreparePosterQrPaymentResponse.parse(await preparePosterPayment(params.data.slug, params.data.id,
+      body.data.expectedOrderId, body.data.expectedTotal))); }
+    catch (error) { fail(req, res, error); }
+  });
 router.get("/public/service-points/:slug/:id/bill", rateLimit({ windowMs: 60000, max: 120,
   standardHeaders: true, legacyHeaders: false }), async (req: any, res): Promise<void> => {
   const params = GetFbServicePointBillParams.safeParse(req.params);
@@ -20,11 +33,14 @@ router.get("/public/service-points/:slug/:id/bill", rateLimit({ windowMs: 60000,
   try {
     const bill = await readServicePointBill(params.data.slug, params.data.id);
     const managed = bill.order ? await isPosterManagedOrder(bill.orgId, bill.order.id) : false;
+    const poster = managed ? await posterPaymentReadiness(bill.orgId, params.data.id, bill.order?.id ?? null) : null;
     res.setHeader("Cache-Control", "no-store");
     res.json(GetFbServicePointBillResponse.parse({ point: bill.point, order: bill.order, items: bill.items,
       // Credentials alone do not establish payment settlement/receipt closure.
       // The legacy LiqPay callback handles tips, not this shared-bill lifecycle.
       paymentAvailable: sharedQrPaymentReadiness.checkout,
+      paymentProvider: managed ? "poster" : "maison_hd",
+      posterPaymentAvailable: !!(bill.payable && poster?.posterPaymentAvailable),
        cashRequestAvailable: bill.payable && !!bill.cashChannelOnline,
       cashRequestPending: bill.cashRequestPending ?? false,
        cashRequestDestination: "poster",
@@ -37,7 +53,7 @@ router.get("/public/service-points/:slug/:id/bill", rateLimit({ windowMs: 60000,
       tipsAvailable: sharedQrPaymentReadiness.tipPayout,
       tipsMessage: "Доступ до виплат на картки ще не підтверджений. Чайові не списуватимуться.",
       paymentMessage: !bill.order ? "Відкритого рахунку немає."
-        : managed ? "Рахунок обслуговує Poster. Онлайн-розрахунок через Poster ще не підключений — зверніться до офіціанта."
+        : managed ? (!bill.payable ? "Очікуємо підтвердження гостьових позицій касиром." : poster!.message)
         : !bill.payable ? "Оплата стане доступною після прийняття гостьових позицій і перевірки рахунку."
         : "Онлайн-розрахунок спільного рахунку ще не підключений. Для оплати зверніться до офіціанта." }));
   } catch (error) { fail(req, res, error); }

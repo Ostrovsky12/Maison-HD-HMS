@@ -11,6 +11,7 @@ export type PosterDispatchDiagnosticOperation =
 
 export const PosterDispatchDiagnosticOperation = {
   unknown: "unknown",
+  orders: "orders",
   menugetProducts: "menu.getProducts",
   dashgetTransaction: "dash.getTransaction",
   spotsgetSpots: "spots.getSpots",

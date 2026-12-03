@@ -10,12 +10,15 @@ import type { FbServiceBillSummary } from "./fbServiceBillSummary";
 import type { FbServicePoint } from "./fbServicePoint";
 import type { FbServicePointBillCashRequestDelivery } from "./fbServicePointBillCashRequestDelivery";
 import type { FbServicePointBillCashRequestDestination } from "./fbServicePointBillCashRequestDestination";
+import type { FbServicePointBillPaymentProvider } from "./fbServicePointBillPaymentProvider";
 
 export interface FbServicePointBill {
   point: FbServicePoint;
   order: FbServiceBillSummary | null;
   paymentAvailable: boolean;
   paymentMessage: string;
+  paymentProvider?: FbServicePointBillPaymentProvider;
+  posterPaymentAvailable?: boolean;
   cashRequestAvailable?: boolean;
   cashRequestPending?: boolean;
   cashRequestDestination?: FbServicePointBillCashRequestDestination;

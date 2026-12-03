@@ -3,11 +3,13 @@ import { logger } from "./logger.js";
 import { createHash } from "node:crypto";
 import { PosterWriteError, posterCode, posterDiagnostic, providerErrorCode, type PosterDiagnostic } from "./poster-diagnostics.js";
 import { awaitsWaiterConfirmation } from "./fb-guest-confirmation.js";
+import { reconcilePosterBill } from "./poster-bill-sync.js";
 
 export type BridgeConfig = {
   enabled: boolean; spotId: number; tabletId: number; waiterId: number;
   tableMap: Record<string, number>; productMap: Record<string, number>; activatedAt?: string;
   kitchenEnabled?: boolean; kitchenActivatedAt?: string;
+  creationMethod?: "orders" | "legacy"; qrPaymentLinks?: Record<string, string>;
 };
 export const emptyBridge: BridgeConfig = { enabled: false, spotId: 0, tabletId: 0, waiterId: 0, tableMap: {}, productMap: {} };
 export type BridgeState = {
@@ -35,8 +37,9 @@ export async function bridgeCall(token: string, method: string, params: Record<s
     const options: RequestInit = { signal: AbortSignal.timeout(15000) };
     if (write) {
       options.method = "POST";
-      options.headers = { "Content-Type": "application/x-www-form-urlencoded" };
-      options.body = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+      options.headers = { "Content-Type": method === "orders" ? "application/json" : "application/x-www-form-urlencoded" };
+      options.body = method === "orders" ? JSON.stringify(params)
+        : new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
     } else for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
     r = await fetch(url, options);
   } catch { throw unconfirmed("Зв’язок із Poster перервано."); }
@@ -109,6 +112,7 @@ export function assertRemoteUnchanged(remote: any, state: BridgeState, config: B
   if (!remote || Number(remote.transaction_id) !== state.remoteOrderId || Number(remote.spot_id) !== config.spotId
     || Number(remote.table_id) !== state.tableId || !Array.isArray(remote.products)) throw new Error("Не вдалося підтвердити відповідність рахунку Poster.");
   if (Number(remote.status) !== 1) throw new Error("Рахунок у Poster вже закрито або видалено. Автоматично повторно не відкриваємо.");
+  if (Number(remote.payed_sum || 0) !== 0) throw new Error("Рахунок у Poster вже оплачується. Зміни призупинено.");
   if (Number(remote.discount || 0) !== 0) throw new Error("Знижку на касі змінено. Потрібна звірка рахунку.");
   const observed: Record<string, number> = {};
   for (const product of remote.products) {
@@ -146,6 +150,7 @@ export async function dispatchPosterOrder(orgId: number, orderId: number) {
     const order = (await client.query("SELECT * FROM fb_orders WHERE id=$1 AND organization_id=$2", [orderId, orgId])).rows[0];
     if (!order) throw new Error("Замовлення не знайдено.");
     state = order.poster_sync || state;
+    if (["billed", "cancelled"].includes(order.status) && state.status === "closed_remote") return state;
     if (state.kitchen && ["claimed", "review"].includes(state.kitchen.status)) {
       state.message = "Результат відправлення бігунків потребує перевірки на касі. Нові зміни призупинено без повторного друку.";
       return state;
@@ -165,15 +170,24 @@ export async function dispatchPosterOrder(orgId: number, orderId: number) {
       return state;
     }
     const items = (await client.query("SELECT * FROM fb_order_items WHERE order_id=$1 AND organization_id=$2 ORDER BY id", [orderId, orgId])).rows;
+    const accountBinding = createHash("sha256").update(account.apiKey).digest("hex");
+    if (state.remoteOrderId) {
+      if (state.accountBinding !== accountBinding || state.spotId !== config.spotId
+        || state.tabletId !== config.tabletId || state.tableId !== config.tableMap[String(order.table_id)])
+        throw new Error("Підключення, касу або стіл пов’язаного рахунку змінено. Потрібна звірка.");
+      const observed = await bridgeCall(account.apiKey, "dash.getTransaction", { transaction_id: state.remoteOrderId, include_products: "true" });
+      const reconciled = await reconcilePosterBill(client, orgId, order, items, state, config, Array.isArray(observed) ? observed[0] : null);
+      if (reconciled === "closed") return { ...state, status: "closed_remote", message: "Рахунок оплачено та закрито в Poster." };
+      if (reconciled === "changed") return { ...state, message: "Додавання касира отримано. Склад рахунку оновлено." };
+    }
     if (items.some(item => awaitsWaiterConfirmation(order, item))
       && !items.some(item => item.status !== "cancelled" && !awaitsWaiterConfirmation(order, item))) {
       state.status = "awaiting_confirmation";
-      state.message = "QR-замовлення очікує підтвердження офіціанта. У Poster його ще не передано.";
+      state.message = "QR-замовлення очікує підтвердження касиром у модулі Maison HD на касі Poster.";
       await saveState(client, orgId, orderId, state);
       return state;
     }
     const plan = bridgePlan(order, items, config);
-    const accountBinding = createHash("sha256").update(account.apiKey).digest("hex");
     if (state.remoteOrderId && state.accountBinding !== accountBinding) {
       throw new Error("Підключення Poster змінено після створення рахунку. Потрібна ручна перевірка прив’язки.");
     }
@@ -234,6 +248,28 @@ export async function dispatchPosterOrder(orgId: number, orderId: number) {
       delete state.pending;
       await saveState(client, orgId, orderId, state);
     };
+    if (!state.remoteOrderId && config.creationMethod === "orders") {
+      // A supported JSON API, not a renamed deprecated form endpoint.
+      // Cashier acceptance already happened in the paired POS module. No payments
+      // and no fabricated customer identity are submitted.
+      await write("orders", {
+        spotId: config.spotId, tableId: plan.tableId, waiterId: config.waiterId,
+        guestsCount: Math.max(1, Number(order.guest_count) || 1), serviceMode: 1, autoAccept: true,
+        comment: plan.comment,
+        products: Object.entries(plan.quantities).map(([id, count]) => ({ id: Number(id), count, price: plan.prices[id] })),
+      }, result => {
+        const remoteId = Number(result.id);
+        if (!Number.isSafeInteger(remoteId) || remoteId <= 0)
+          throw new PosterWriteError("Poster не підтвердив ID створеного рахунку. Повторне створення заборонено.", true);
+        state.remoteOrderId = remoteId; state.spotId = config.spotId;
+        state.tabletId = config.tabletId; state.tableId = plan.tableId;
+        state.quantities = { ...plan.quantities }; state.prices = { ...plan.prices }; state.comment = plan.comment;
+      });
+      // Do not assume response.id is compatible with transaction mutations.
+      // Prove identity, contents and unpaid/open state through a separate read.
+      const created = await bridgeCall(account.apiKey, "dash.getTransaction", { transaction_id: state.remoteOrderId, include_products: "true" });
+      assertRemoteUnchanged(Array.isArray(created) ? created[0] : null, state, config);
+    }
     if (!state.remoteOrderId) {
       await write("transactions.createTransaction", {
         spot_id: config.spotId, spot_tablet_id: config.tabletId, table_id: plan.tableId,
@@ -310,7 +346,7 @@ export function startPosterOrderBridge() {
         if (!org.config.activatedAt) continue;
         const orders = (await pool.query(`SELECT id FROM fb_orders WHERE organization_id=$1
           AND ((opened_at >= $2::timestamptz AND status NOT IN ('billed','cancelled')) OR poster_sync->>'remoteOrderId' IS NOT NULL)
-          AND coalesce(poster_sync->>'status','') NOT IN ('review','blocked')
+          AND coalesce(poster_sync->>'status','') NOT IN ('review','blocked','closed_remote')
           ORDER BY coalesce((poster_sync->>'lastSync')::timestamptz, opened_at) LIMIT 10`,
         [org.id, org.config.activatedAt])).rows;
         for (const order of orders) await dispatchPosterOrder(org.id, order.id);

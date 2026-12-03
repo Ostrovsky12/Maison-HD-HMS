@@ -4,6 +4,7 @@ export type PosterDiagnostic = PosterDispatchDiagnostic;
 
 // Fixed identifiers only: never copy a provider URL or arbitrary message here.
 const operations = new Set([
+  "orders",
   "menu.getProducts", "dash.getTransaction", "spots.getSpots", "spots.getTableHallTables",
   "access.getTablets", "access.getEmployees", "transactions.createTransaction",
   "transactions.changeComment", "transactions.addTransactionProduct",

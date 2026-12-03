@@ -15,6 +15,7 @@ let loseCreateResponse: boolean;
 let remotelyEdited: boolean;
 beforeEach(() => {
   vi.clearAllMocks();
+  delete (config as any).creationMethod;
   order = { id: 5, table_id: 10, status: "open", paid_amount: 0, guest_count: 2, poster_sync: null };
   items = [{ ...item }]; writes = []; loseCreateResponse = false; remotelyEdited = false;
   fixture.query.mockImplementation(async (q: string, values: any[] = []) => {
@@ -53,6 +54,35 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Poster open-order dispatch", () => {
+  it("uses JSON /orders without payments or invented clients and verifies its ID before mutation", async () => {
+    (config as any).creationMethod = "orders";
+    const previous = fixture.fetch.getMockImplementation()!;
+    fixture.fetch.mockImplementation(async (url: URL, opts: RequestInit) => {
+      if (url.pathname === "/api/orders") {
+        expect(opts.headers).toEqual({ "Content-Type": "application/json" });
+        const body = JSON.parse(String(opts.body));
+        expect(body).toMatchObject({ tableId: 20, autoAccept: true, products: [{ id: 200, count: 2, price: 50 }] });
+        expect(body.payments).toBeUndefined();
+        expect(body.client).toBeUndefined();
+        writes.push("orders");
+        return new Response(JSON.stringify({ response: { id: 500, status: 1 } }));
+      }
+      return previous(url, opts);
+    });
+    expect(await dispatchPosterOrder(39, 5)).toMatchObject({ status: "synced", remoteOrderId: 500 });
+    expect(writes).toEqual(["orders"]);
+  });
+  it("does not replay a JSON create when its response is lost", async () => {
+    (config as any).creationMethod = "orders";
+    const previous = fixture.fetch.getMockImplementation()!;
+    fixture.fetch.mockImplementation(async (url: URL, opts: RequestInit) => {
+      if (url.pathname === "/api/orders") { writes.push("orders"); throw new Error("Lost response"); }
+      return previous(url, opts);
+    });
+    expect(await dispatchPosterOrder(39, 5)).toMatchObject({ status: "review" });
+    await dispatchPosterOrder(39, 5);
+    expect(writes).toEqual(["orders"]);
+  });
   it("does not export a staff draft before explicit dispatch", async () => {
     delete items[0].sent_at;
     await dispatchPosterOrder(39, 5);
