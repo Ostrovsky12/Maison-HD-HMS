@@ -149,3 +149,13 @@ Determine currency units and the meaning of counters separately for each Poster 
 **Why:** Poster documentation uses UAH for default daily analytics but minor currency units for other APIs. A blanket cents-to-UAH conversion silently misstates financial reports.
 
 **How to apply:** Use documented response examples for the specific method and report type as test fixtures, retaining decimal precision and distinguishing receipt counts from guest counts. Failed requests must not be presented as successful financial reports.
+
+## Current interim operating model
+
+Користувач повернувся до варіанта «поки працювати на постері»: постійні QR місць обслуговування та мобільний офіціант Maison HD, каса й оплати Poster. Це перехідний варіант, не скасування кінцевої мети власної каси.
+
+Офіціант сканує ту саму наліпку, задає кількість гостей і працює зі спільним відкритим рахунком. Касир та офіціанти бачать відкриті столи за зонами й можуть додавати позиції. Гостьові QR-позиції підтверджує касир; «Відправити встречки» офіціанта є підтвердженням його позицій без другого погодження. У мобільному офіціанті не потрібні ані оплата, ані причек. Оплата потрібна лише на касі або в гостьовому QR; користувач пропонує перехід із QR на оплату Poster, без приймання коштів і повторної фіскалізації Maison HD.
+
+**Why:** Користувач прямо описав бажану тимчасову роботу та запитав про здійсненність, а не дозволив реалізацію чи реальні операції.
+
+**How to apply:** Відокремлювати підтверджені можливості Web/POS API від непідтвердженого переходу до Poster QR: офіційний FAQ вказує, що Poster QR не має власного API. Не обіцяти посилання для оплати конкретного рахунку без підтвердженого механізму Poster.
