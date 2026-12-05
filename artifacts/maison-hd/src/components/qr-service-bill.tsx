@@ -35,7 +35,8 @@ function isPosterUrl(raw: unknown): raw is string {
   try {
     const u = new URL(raw);
     return u.protocol === "https:" && !u.username && !u.password && !u.port
-      && (u.hostname === "ps.me" || u.hostname.endsWith(".ps.me")) && u.pathname !== "/";
+      && (u.hostname === "ps.me" || u.hostname.endsWith(".ps.me"))
+      && (u.pathname !== "/" || (u.hostname === "qr.ps.me" && !u.search && /^#[A-Za-z0-9_-]{6,128}$/.test(u.hash)));
   } catch { return false; }
 }
 

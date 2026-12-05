@@ -7,9 +7,11 @@ export function posterQrUrl(value: unknown): string | null {
   if (typeof value !== "string" || value.length > 2048) return null;
   try {
     const url = new URL(value);
+    const shortQr = url.hostname === "qr.ps.me" && !url.search
+      && /^#[A-Za-z0-9_-]{6,128}$/.test(url.hash);
     if (url.protocol !== "https:" || url.username || url.password || url.port
       || !(url.hostname === "ps.me" || url.hostname.endsWith(".ps.me"))
-      || url.pathname === "/") return null;
+      || (url.pathname === "/" && !shortQr)) return null;
     return url.href;
   } catch { return null; }
 }
