@@ -47,16 +47,26 @@ neither enables kitchen commands automatically.
    reporting native SDK support, not just the older cash-notice heartbeat.
 4. Configure and verify the order bridge and product/table mappings. Kitchen
    commands require the same register as the paired channel and a separate
-   confirmed **Бігунки через касовий модуль Poster** switch.
-5. Only bills opened after kitchen activation are eligible. Old bills are never
-   printed retrospectively merely because the switch changed.
+   confirmed **Бігунки офіціанта через касовий модуль Poster** switch.
+5. QR acceptance only transfers the approved dishes to the bill. The cashier
+   separately presses Poster's native **Відправити бігунок**. Pure QR acceptance
+   never creates a Maison automatic kitchen job.
+   Automatic commands require a staff item's explicit release timestamp after
+   kitchen activation. An existing pilot bill may receive a new staff addition;
+   changing the switch alone never retrospectively prints old items.
 6. Staff release only their reviewed item IDs through **Відправити встречку**.
    The Web API adapter must actually synchronize the bill before it enters the queue.
 7. Open the corresponding bill in Poster. The documented `orders.getActive()`
    supplies its terminal millisecond ID; `orderName` identifies the back-office
    receipt. The module requires both that identity and the mapped table, exact
    product quantities and prices, no modifiers/discounts/payments, and valid
-   `printedNum` values. It then submits `orders.sendToKitchen(terminalOrderId)`
+   `printedNum` values. The job also carries the cumulative QR/cashier quantities
+   that must already have been printed natively. If those counters are short,
+   no claim or command is issued: `sendToKitchen` affects the whole bill, so an
+   automatic waiter command must not also dispatch unprinted guest quantities.
+   Both the job revision and claim bind these manual quantities, rejecting old
+   installed modules that do not send this safety boundary.
+   It then submits `orders.sendToKitchen(terminalOrderId)`
    without another approval step. It never guesses IDs from table numbers or
    sends a server receipt ID to the terminal method.
 

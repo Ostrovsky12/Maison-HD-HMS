@@ -129,6 +129,8 @@ export type PosterKitchenJobQuantities = { [key: string]: number };
 
 export type PosterKitchenJobPrices = { [key: string]: number };
 
+export type PosterKitchenJobManualQuantities = { [key: string]: number };
+
 export interface PosterKitchenJob {
   /** @minimum 1 */
   orderId: number;
@@ -140,12 +142,15 @@ export interface PosterKitchenJob {
   revision: string;
   quantities: PosterKitchenJobQuantities;
   prices: PosterKitchenJobPrices;
+  manualQuantities: PosterKitchenJobManualQuantities;
 }
 
 export interface PosterKitchenInbox {
   enabled: boolean;
   jobs: PosterKitchenJob[];
 }
+
+export type PosterKitchenClaimManualQuantities = { [key: string]: number };
 
 export interface PosterKitchenClaim {
   /** @pattern ^[a-z0-9][a-z0-9-]{0,99}$ */
@@ -165,6 +170,7 @@ export interface PosterKitchenClaim {
    * @maximum 9999999999999
    */
   terminalOrderId: number;
+  manualQuantities: PosterKitchenClaimManualQuantities;
 }
 
 export interface PosterKitchenPermit {

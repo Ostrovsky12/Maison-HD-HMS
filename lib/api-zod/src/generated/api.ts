@@ -182,6 +182,8 @@ export const pollPosterKitchenResponseJobsItemQuantitiesMinOne = 0;
 
 export const pollPosterKitchenResponseJobsItemPricesMinOne = 0;
 
+export const pollPosterKitchenResponseJobsItemManualQuantitiesMinOne = 0;
+
 export const PollPosterKitchenResponse = zod.object({
   enabled: zod.boolean(),
   jobs: zod.array(
@@ -200,6 +202,12 @@ export const PollPosterKitchenResponse = zod.object({
         zod.string(),
         zod.number().min(pollPosterKitchenResponseJobsItemPricesMinOne),
       ),
+      manualQuantities: zod.record(
+        zod.string(),
+        zod
+          .number()
+          .min(pollPosterKitchenResponseJobsItemManualQuantitiesMinOne),
+      ),
     }),
   ),
 });
@@ -216,6 +224,8 @@ export const claimPosterKitchenBodyRevisionRegExp = new RegExp(
 export const claimPosterKitchenBodyTerminalOrderIdMin = 1000000000000;
 export const claimPosterKitchenBodyTerminalOrderIdMax = 9999999999999;
 
+export const claimPosterKitchenBodyManualQuantitiesMinOne = 0;
+
 export const ClaimPosterKitchenBody = zod.object({
   account: zod.string().regex(claimPosterKitchenBodyAccountRegExp),
   spotId: zod.number().min(1),
@@ -227,6 +237,10 @@ export const ClaimPosterKitchenBody = zod.object({
     .number()
     .min(claimPosterKitchenBodyTerminalOrderIdMin)
     .max(claimPosterKitchenBodyTerminalOrderIdMax),
+  manualQuantities: zod.record(
+    zod.string(),
+    zod.number().min(claimPosterKitchenBodyManualQuantitiesMinOne),
+  ),
 });
 
 export const claimPosterKitchenResponseAttemptIdRegExp = new RegExp(

@@ -5,6 +5,7 @@
  * HMS - Hotel Management System API
  * OpenAPI spec version: 0.1.0
  */
+import type { PosterKitchenJobManualQuantities } from "./posterKitchenJobManualQuantities";
 import type { PosterKitchenJobPrices } from "./posterKitchenJobPrices";
 import type { PosterKitchenJobQuantities } from "./posterKitchenJobQuantities";
 
@@ -19,4 +20,5 @@ export interface PosterKitchenJob {
   revision: string;
   quantities: PosterKitchenJobQuantities;
   prices: PosterKitchenJobPrices;
+  manualQuantities: PosterKitchenJobManualQuantities;
 }

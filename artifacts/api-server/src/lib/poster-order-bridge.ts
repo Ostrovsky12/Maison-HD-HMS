@@ -23,6 +23,7 @@ export type BridgeState = {
     revision: string; status: "claimed" | "submitted" | "already_sent" | "review";
     attemptId: string; channelId: string; terminalOrderId: number; updatedAt: string;
     quantities?: Record<string, number>; prices?: Record<string, number>;
+    manualQuantities?: Record<string, number>;
   };
 };
 

@@ -3465,7 +3465,7 @@ components:
         message: { type: string }
     PosterKitchenJob:
       type: object
-      required: [orderId, remoteOrderId, tableId, revision, quantities, prices]
+      required: [orderId, remoteOrderId, tableId, revision, quantities, prices, manualQuantities]
       properties:
         orderId: { type: integer, minimum: 1 }
         remoteOrderId: { type: integer, minimum: 1 }
@@ -3473,6 +3473,7 @@ components:
         revision: { type: string, pattern: "^[a-f0-9]{64}$" }
         quantities: { type: object, additionalProperties: { type: number, minimum: 0 } }
         prices: { type: object, additionalProperties: { type: number, minimum: 0 } }
+        manualQuantities: { type: object, additionalProperties: { type: integer, minimum: 0 } }
     PosterKitchenInbox:
       type: object
       required: [enabled, jobs]
@@ -3484,7 +3485,7 @@ components:
     PosterKitchenClaim:
       type: object
       additionalProperties: false
-      required: [account, spotId, tabletId, token, orderId, revision, terminalOrderId]
+      required: [account, spotId, tabletId, token, orderId, revision, terminalOrderId, manualQuantities]
       properties:
         account: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,99}$" }
         spotId: { type: integer, minimum: 1 }
@@ -3493,6 +3494,7 @@ components:
         orderId: { type: integer, minimum: 1 }
         revision: { type: string, pattern: "^[a-f0-9]{64}$" }
         terminalOrderId: { type: integer, minimum: 1000000000000, maximum: 9999999999999 }
+        manualQuantities: { type: object, additionalProperties: { type: integer, minimum: 0 } }
     PosterKitchenPermit:
       type: object
       required: [attemptId]

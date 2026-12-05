@@ -155,9 +155,9 @@ export default function PosterOrderBridge({ request }: { request: (path: string,
         <div className="rounded-lg border border-orange-100 bg-orange-50 p-3 text-xs text-orange-800 space-y-1">
           <p className="flex items-center gap-1.5 font-medium text-sm"><Info className="w-4 h-4" />Що робить ця функція</p>
           <p>Створює відкритий рахунок у Poster з позиціями замовлення. Оплата та фіскалізація тут не виконуються — рахунок закривається в Poster.</p>
-          <p>Бігунки відправляє касовий модуль Poster за налаштуваннями принтерів і підрозділів у Poster. Вебкаса Poster не підтримує фізичний друк бігунків — потрібен встановлений застосунок каси.</p>
+          <p>Бігунки офіціанта відправляє касовий модуль за налаштуваннями принтерів і підрозділів у Poster. Вебкаса Poster не підтримує фізичний друк бігунків — потрібен встановлений застосунок каси.</p>
           <p>Позиції без зіставлення з товаром Poster не передаються — таке замовлення потрапить на ручну перевірку.</p>
-          <p>Гостьові QR-позиції касир підтверджує в модулі Maison HD усередині встановленої каси Poster. Це не окрема заявка у штатному списку онлайн-замовлень Poster. Офіціанту друге підтвердження не потрібне.</p>
+          <p>Гостьові QR-позиції касир приймає в модулі Maison HD, а потім окремо натискає «Відправити бігунок» у Poster. Приймання QR саме по собі не друкує. Кнопка «Відправити встречки» офіціанта є запитом на друк його позицій без другого погодження касиром.</p>
           <p>Додавання касира зіставлених страв імпортуються назад. Зменшення, модифікатори, знижки та розбіжності цін зупиняють передавання для звірки. Не редагуйте рахунок одночасно в різних інтерфейсах.</p>
           <p>Перед увімкненням потрібен узгоджений тест на вашій касі. Опублікований сайт і встановлений касовий модуль оновлюються окремо.</p>
         </div>
@@ -173,7 +173,7 @@ export default function PosterOrderBridge({ request }: { request: (path: string,
 
         <div className="rounded-lg border p-3 space-y-2">
           <div className="flex items-center justify-between gap-3">
-            <Label htmlFor="bridge-kitchen-enabled">Бігунки через касовий модуль Poster</Label>
+            <Label htmlFor="bridge-kitchen-enabled">Бігунки офіціанта через касовий модуль Poster</Label>
             <Switch id="bridge-kitchen-enabled" checked={cfg.kitchenEnabled}
               disabled={!cfg.enabled || saving}
               onCheckedChange={v => setCfg(c => ({ ...c, kitchenEnabled: v }))}
@@ -182,7 +182,7 @@ export default function PosterOrderBridge({ request }: { request: (path: string,
           <p className="text-xs text-muted-foreground">
             {view.kitchenTerminalReady ? "Оновлений касовий модуль на зв’язку." : "Оновлений касовий модуль ще не підтвердив готовність. Після оновлення каси оновіть стан."}
           </p>
-          <p className="text-xs text-muted-foreground">Лише нові рахунки після ввімкнення. Відкрийте відповідний рахунок на касі: після точної звірки страв модуль надішле бігунки без додаткового підтвердження. Результат команди не є підтвердженням фізичного друку. Невідомий результат блокує повтор.</p>
+          <p className="text-xs text-muted-foreground">Працює лише після явного відправлення позицій офіціантом після ввімкнення. На касі має бути відкритий відповідний рахунок. Якщо є ще не відправлені QR-позиції, їх спочатку друкує касир у Poster. Результат команди не доводить фізичний друк; невідомий результат блокує повтор.</p>
           <Button variant="outline" size="sm" onClick={load} disabled={saving}>Оновити стан</Button>
         </div>
 
@@ -275,7 +275,7 @@ export default function PosterOrderBridge({ request }: { request: (path: string,
             <AlertDialogTitle>Увімкнути передавання в Poster?</AlertDialogTitle>
             <AlertDialogDescription>
               Нові замовлення будуть створювати реальні відкриті рахунки в Poster (заклад {cfg.spotId}, каса {cfg.tabletId}).
-              {cfg.kitchenEnabled ? " Для нових рахунків касовий модуль також відправлятиме бігунки після відкриття й звірки рахунку на касі. Це може запустити фізичні принтери." : " Друк бігунків вимкнено."}
+              {cfg.kitchenEnabled ? " Касовий модуль зможе відправляти бігунки після нової явної команди офіціанта та звірки відкритого рахунку на касі. QR-позиції касир друкує окремо в Poster. Це може запустити фізичні принтери." : " Автоматичні бігунки офіціанта вимкнено; штатна кнопка друку Poster залишається доступною."}
               {" "}Оплата та фіскалізація тут не виконуються.
             </AlertDialogDescription>
           </AlertDialogHeader>

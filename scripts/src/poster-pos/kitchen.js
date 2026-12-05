@@ -30,7 +30,8 @@ function createMaisonKitchen(sdk, request, context, sessionKey) {
       || Number(order.payedCash || 0) !== 0 || Number(order.payedCard || 0) !== 0
       || Number(order.payedBonus || 0) !== 0 || Number(order.payedThirdParty || 0) !== 0
       || !order.products || typeof order.products !== "object") return null;
-    const counts = {};
+    if (!job.manualQuantities || typeof job.manualQuantities !== "object") return null;
+    const counts = {}, printedCounts = {};
     let alreadySent = true;
     for (const p of Object.values(order.products)) {
       const id = String(p.id), count = Number(p.count), printed = Number(p.printedNum);
@@ -39,10 +40,16 @@ function createMaisonKitchen(sdk, request, context, sessionKey) {
       if (!count) continue;
       if (job.prices[id] === undefined || Number(p.price) !== job.prices[id]) return null;
       counts[id] = (counts[id] || 0) + count;
+      printedCounts[id] = (printedCounts[id] || 0) + printed;
       if (printed < count) alreadySent = false;
     }
     if (Object.keys(counts).length !== Object.keys(job.quantities).length
       || Object.entries(counts).some(([id, count]) => count !== job.quantities[id])) return null;
+    // sendToKitchen acts on the entire active bill. Never let a waiter command
+    // send QR/cashier quantities that have not first been printed in Poster.
+    if (Object.entries(job.manualQuantities).some(([id, count]) =>
+      !Number.isInteger(count) || count <= 0 || !Number.isFinite(job.quantities[id])
+      || count > job.quantities[id] || (printedCounts[id] || 0) < count)) return null;
     return { terminalOrderId: order.id, alreadySent };
   }
   async function report(token) {
@@ -69,8 +76,8 @@ function createMaisonKitchen(sdk, request, context, sessionKey) {
         const inbox = await request("kitchen/poll", { ...context, token });
         if (!inbox?.enabled) { message = "Автоматичні бігунки вимкнено в налаштуваннях обміну."; return; }
         if (!Array.isArray(inbox.jobs)) throw new Error("Некоректний список бігунків.");
-        if (!inbox.jobs.length) { message = "Нових завдань бігунків немає. Статус попередніх — у мобільному офіціанті."; return; }
-        message = "Бігунки очікують: відкрийте відповідний рахунок у Poster для точної звірки.";
+        if (!inbox.jobs.length) { message = "Завдань від офіціанта немає. QR-позиції друкує касир кнопкою «Відправити бігунок» у Poster."; return; }
+        message = "Відкрийте відповідний рахунок Poster. Якщо є невідправлені QR-позиції, спершу їх друкує касир.";
         const active = await deadline(sdk.orders.getActive());
         for (const job of inbox.jobs) {
           if (!matches(active?.order, job)) {
@@ -82,7 +89,7 @@ function createMaisonKitchen(sdk, request, context, sessionKey) {
             continue;
           }
           const permit = await request("kitchen/claim", { ...context, token, orderId: job.orderId,
-            revision: job.revision, terminalOrderId: active.order.id });
+            revision: job.revision, terminalOrderId: active.order.id, manualQuantities: job.manualQuantities });
           if (!/^[a-f0-9]{64}$/.test(permit?.attemptId)) throw new Error("Дозвіл на бігунки не підтверджено.");
           const result = { orderId: job.orderId, attemptId: permit.attemptId, outcome: "review" };
           results.set(permit.attemptId, result);

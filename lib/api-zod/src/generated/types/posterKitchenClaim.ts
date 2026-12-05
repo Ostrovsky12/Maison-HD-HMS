@@ -5,6 +5,7 @@
  * HMS - Hotel Management System API
  * OpenAPI spec version: 0.1.0
  */
+import type { PosterKitchenClaimManualQuantities } from "./posterKitchenClaimManualQuantities";
 
 export interface PosterKitchenClaim {
   /** @pattern ^[a-z0-9][a-z0-9-]{0,99}$ */
@@ -24,4 +25,5 @@ export interface PosterKitchenClaim {
    * @maximum 9999999999999
    */
   terminalOrderId: number;
+  manualQuantities: PosterKitchenClaimManualQuantities;
 }

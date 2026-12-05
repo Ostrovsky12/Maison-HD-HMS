@@ -113,8 +113,10 @@ router.get("/orders/:id", async (req: any, res) => {
     const { rows } = await pool.query("SELECT to_jsonb(o) AS data FROM fb_orders o WHERE id=$1 AND organization_id=$2", [id, req.user.organizationId]);
     if (!rows.length) return res.status(404).json({ error: "Замовлення не знайдено." });
     const { account, config } = await bridgeAccount(req.user.organizationId);
+    const items = (await pool.query("SELECT * FROM fb_order_items WHERE order_id=$1 AND organization_id=$2",
+      [id, req.user.organizationId])).rows;
     return res.json({ enabled: config.enabled, state: visibleState(rows[0].data.poster_sync,
-      visibleKitchen(rows[0].data, account, config)), printSupported: config.kitchenEnabled === true });
+      visibleKitchen(rows[0].data, account, config, items)), printSupported: config.kitchenEnabled === true });
   } catch { return res.status(500).json({ error: "Не вдалося прочитати статус Poster." }); }
 });
 router.post("/orders/:id/send", async (req: any, res) => {

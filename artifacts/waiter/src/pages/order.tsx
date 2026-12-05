@@ -64,7 +64,8 @@ export default function Order() {
   const activeItems = items.filter(i => i.status !== "cancelled");
   const needsConfirmation = (item: any) => !item.confirmed_at && (item.requires_confirmation === true || order?.status === "new_guest");
   const pendingGuestItems = activeItems.filter(needsConfirmation);
-  const unsentItems = activeItems.filter(i => i.status === "pending" && !i.sent_at && !needsConfirmation(i));
+  const unsentItems = activeItems.filter(i => i.status === "pending" && !i.sent_at && !needsConfirmation(i)
+    && (!data?.posterManaged || (!i.requires_confirmation && !i.confirmed_at)));
   const splittableItems = activeItems.filter(i => i.status === "pending" && !i.sent_at && !needsConfirmation(i));
 
   // Open orders excluding current
@@ -431,6 +432,8 @@ ${cfg.footer_text ? `<hr/><div class="c sm">${cfg.footer_text}</div>` : ""}
         ) : activeItems.map(item => {
           const st = needsConfirmation(item)
             ? { label: "Чекає підтвердження", color: "text-amber-800 bg-amber-50 border border-amber-200" }
+            : data?.posterManaged && item.requires_confirmation && item.confirmed_at && item.status === "pending"
+            ? { label: "QR · друкує касир у Poster", color: "text-blue-700 bg-blue-50" }
             : item.sent_at && item.status === "pending"
             ? { label: "Відправлення зареєстровано", color: "text-blue-700 bg-blue-50" }
             : ITEM_STATUS[item.status] || ITEM_STATUS.pending;
@@ -448,7 +451,7 @@ ${cfg.footer_text ? `<hr/><div class="c sm">${cfg.footer_text}</div>` : ""}
               </div>
               <div className="text-right shrink-0">
                 <div className="font-bold text-sm">{parseFloat(item.total_price || item.totalPrice || "0").toFixed(0)} ₴</div>
-                {item.status === "pending" && !item.sent_at && (
+                {item.status === "pending" && !item.sent_at && (!data?.posterManaged || !item.requires_confirmation) && (
                   <button onClick={() => removeItem.mutate(item.id)}
                     className="mt-1 p-1 text-red-400 hover:text-red-600 active:scale-90 transition-transform">
                     <Trash2 className="w-4 h-4" />

@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 const source = await readFile(new URL("./kitchen.js", import.meta.url), "utf8");
 const job = { orderId: 1, remoteOrderId: 123, tableId: 8, revision: "a".repeat(64),
-  quantities: { "10": 2 }, prices: { "10": 20 } };
+  quantities: { "10": 2 }, prices: { "10": 20 }, manualQuantities: {} };
 const active = { id: 1794495120000, orderName: 123, tableId: 8, status: 1, products: { "0": { id: 10, count: 2, price: 20, printedNum: 0 } } };
 const attemptId = "b".repeat(64);
 function harness(options = {}) {
@@ -58,6 +58,43 @@ test("does not enable physical kitchen commands in the web cashier", async () =>
   const h = harness({ web: true }); await h.kitchen.poll("token");
   assert.equal(h.calls.length, 0); assert.equal(h.requests.length, 0);
   assert.match(h.kitchen.message, /Вебкаса/);
+});
+test("does not accept an older server job without the manual QR boundary", async () => {
+  const oldJob = { ...job }; delete oldJob.manualQuantities;
+  const h = harness({ jobs: [oldJob] }); await h.kitchen.poll("token");
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.requests.some(r => r.path === "kitchen/claim"), false);
+});
+test("waiter release cannot print an outstanding QR quantity of the same product", async () => {
+  const h = harness({ jobs: [{ ...job, manualQuantities: { "10": 1 } }] });
+  await h.kitchen.poll("token");
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.requests.some(r => r.path === "kitchen/claim"), false);
+});
+test("waiter sends the remainder only after the QR quantity was printed in Poster", async () => {
+  const order = structuredClone(active); order.products["0"].printedNum = 1;
+  const h = harness({ order, jobs: [{ ...job, manualQuantities: { "10": 1 } }] });
+  await h.kitchen.poll("token");
+  assert.deepEqual(h.calls, [active.id]);
+  assert.deepEqual(h.requests.find(r => r.path === "kitchen/claim").data.manualQuantities, { "10": 1 });
+});
+test("another unprinted QR dish also prevents the whole-bill kitchen command", async () => {
+  const order = structuredClone(active);
+  order.products["1"] = { id: 42, count: 1, price: 195, printedNum: 0 };
+  const mixed = { ...job, quantities: { "10": 2, "42": 1 }, prices: { "10": 20, "42": 195 },
+    manualQuantities: { "42": 1 } };
+  const h = harness({ order, jobs: [mixed] }); await h.kitchen.poll("token");
+  assert.equal(h.calls.length, 0);
+  order.products["1"].printedNum = 1;
+  const ready = harness({ order, jobs: [mixed] }); await ready.kitchen.poll("token");
+  assert.deepEqual(ready.calls, [active.id]);
+});
+test("rechecks the manual QR boundary after the durable claim", async () => {
+  const order = structuredClone(active); order.products["0"].printedNum = 1;
+  const h = harness({ order, afterClaim: active, jobs: [{ ...job, manualQuantities: { "10": 1 } }] });
+  await h.kitchen.poll("token");
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.requests.find(r => r.path === "kitchen/result").data.outcome, "review");
 });
 for (const [name, order] of Object.entries({
   otherBill: { ...active, orderName: 124 },

@@ -73,10 +73,14 @@ describe("signed Poster terminal endpoints", () => {
   });
   it("validates the terminal ID and attempt result contracts", async () => {
     expect((await request(app).post("/api/poster-pos/kitchen/claim").send({ ...session, orderId: 1,
-      revision: "a".repeat(64), terminalOrderId: 500 })).status).toBe(400);
+      revision: "a".repeat(64), terminalOrderId: 500, manualQuantities: {} })).status).toBe(400);
+    expect(kitchen.claim).not.toHaveBeenCalled();
+    // An old installed module does not check the QR manual-print boundary.
+    expect((await request(app).post("/api/poster-pos/kitchen/claim").send({ ...session, orderId: 1,
+      revision: "a".repeat(64), terminalOrderId: 1794495120000 })).status).toBe(400);
     expect(kitchen.claim).not.toHaveBeenCalled();
     const claim = await request(app).post("/api/poster-pos/kitchen/claim").send({ ...session, orderId: 1,
-      revision: "a".repeat(64), terminalOrderId: 1794495120000 });
+      revision: "a".repeat(64), terminalOrderId: 1794495120000, manualQuantities: {} });
     expect(claim.body).toEqual({ attemptId: "b".repeat(64) });
     expect((await request(app).post("/api/poster-pos/kitchen/result").send({ ...session, orderId: 1,
       attemptId: "b".repeat(64), outcome: "printed" })).status).toBe(400);

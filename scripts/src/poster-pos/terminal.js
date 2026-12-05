@@ -45,7 +45,7 @@
   function render() {
     root.replaceChildren(el("h2", "Maison HD · Касовий модуль"));
     const state = el("p", status); state.className = "status"; state.setAttribute("role", "status"); root.appendChild(state);
-    root.appendChild(el("small", "QR-позиції підтверджує касир тут. Оплата й ПРРО — тільки Poster. Після передавання відкрийте відповідний рахунок Poster для звірки та бігунків."));
+    root.appendChild(el("small", "QR-позиції приймає касир тут, а друкує окремою кнопкою «Відправити бігунок» у Poster. Кнопка офіціанта надсилає його позиції без другого погодження; потрібен відкритий відповідний рахунок. Оплата й ПРРО — тільки Poster."));
     if (!token) {
       const form = el("form"), input = el("input"), button = el("button", "Підключити касу");
       input.type = "password"; input.autocomplete = "off"; input.placeholder = "Код підключення (дійсний 15 хвилин)";

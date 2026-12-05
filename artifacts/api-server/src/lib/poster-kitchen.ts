@@ -4,12 +4,14 @@ import { authenticatePos, digestPosToken, PosterPosError, type PosContext } from
 import { bridgeAccount, bridgeCall, bridgePlan, assertRemoteUnchanged, type BridgeConfig, type BridgeState } from "./poster-order-bridge.js";
 
 // Never substitute a server transaction number for the terminal's millisecond ID.
-export function kitchenRevision(state: BridgeState) {
+export function kitchenRevision(state: BridgeState, manualQuantities: Record<string, number> = {}) {
   const sorted = (map: Record<string, number> = {}) => Object.keys(map).sort().map(key => [key, map[key]]);
-  return createHash("sha256").update(JSON.stringify([
-    state.remoteOrderId, state.tableId, sorted(state.quantities), sorted(state.prices),
-  ])).digest("hex");
+  const snapshot: unknown[] = [state.remoteOrderId, state.tableId, sorted(state.quantities), sorted(state.prices)];
+  if (Object.keys(manualQuantities).length) snapshot.push(sorted(manualQuantities));
+  return createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
 }
+const sameCompletedRevision = (state: BridgeState, revision: string) => state.kitchen?.revision === revision
+  || (!!state.kitchen && !state.kitchen.manualQuantities && state.kitchen.revision === kitchenRevision(state));
 export function kitchenTerminalReady(account: any, config: BridgeConfig, now = Date.now()) {
   const channel = account?.posNotifications;
   const age = now - Date.parse(channel?.kitchenReadyAt);
@@ -17,10 +19,15 @@ export function kitchenTerminalReady(account: any, config: BridgeConfig, now = D
     && channel.account === account.accountId && channel.spotId === config.spotId && channel.tabletId === config.tabletId
     && Number.isFinite(age) && age >= -5000 && age < 45000;
 }
-export function kitchenEligible(order: any, account: any, config: BridgeConfig) {
+const releasedStaffItem = (item: any) => item.status !== "cancelled"
+  && !!item.sent_at && !item.confirmed_at && item.requires_confirmation !== true;
+
+export function kitchenEligible(order: any, account: any, config: BridgeConfig, items: any[] = []) {
   const state: BridgeState | undefined = order.poster_sync;
   return !!(config.enabled && config.kitchenEnabled && config.kitchenActivatedAt
-    && Date.parse(order.opened_at) >= Date.parse(config.kitchenActivatedAt)
+    && Date.parse(order.opened_at) >= Date.parse(config.activatedAt || config.kitchenActivatedAt)
+    && items.some(item => releasedStaffItem(item)
+      && new Date(item.sent_at).getTime() >= Date.parse(config.kitchenActivatedAt!))
     && !["billed", "cancelled", "new_guest"].includes(order.status) && Number(order.paid_amount || 0) === 0
     && state?.status === "synced" && !state.pending && state.remoteOrderId && state.tableId
     && state.spotId === config.spotId && state.tabletId === config.tabletId
@@ -30,19 +37,32 @@ export function kitchenEligible(order: any, account: any, config: BridgeConfig) 
     && Object.entries(state.quantities || {}).every(([key, qty]) =>
       Number.isInteger(qty) && qty > 0 && Number.isFinite(state.prices?.[key])));
 }
-export function kitchenJob(order: any, account: any, config: BridgeConfig) {
-  if (!kitchenEligible(order, account, config)) return null;
-  const state: BridgeState = order.poster_sync, revision = kitchenRevision(state);
-  if (state.kitchen && (["claimed", "review"].includes(state.kitchen.status) || state.kitchen.revision === revision)) return null;
+export function kitchenJob(order: any, account: any, config: BridgeConfig, items: any[] = []) {
+  if (!kitchenEligible(order, account, config, items)) return null;
+  const state: BridgeState = order.poster_sync;
+  // Only explicit staff release authorizes an automatic command. All QR and
+  // independently imported cashier quantities must already be printed natively.
+  const manualQuantities = { ...state.quantities! };
+  for (const item of items.filter(releasedStaffItem)) {
+    const productId = config.productMap[String(item.item_id)], qty = Number(item.quantity);
+    if (!productId || manualQuantities[String(productId)] === undefined || !Number.isInteger(qty) || qty <= 0) return null;
+    manualQuantities[String(productId)] -= qty;
+    if (manualQuantities[String(productId)] < 0) return null; // staff release not yet exported
+  }
+  for (const id of Object.keys(manualQuantities)) if (!manualQuantities[id]) delete manualQuantities[id];
+  const revision = kitchenRevision(state, manualQuantities);
+  if (state.kitchen && (["claimed", "review"].includes(state.kitchen.status) || sameCompletedRevision(state, revision))) return null;
   return { orderId: order.id, remoteOrderId: state.remoteOrderId!, tableId: state.tableId!,
-    revision, quantities: state.quantities!, prices: state.prices! };
+    revision, quantities: state.quantities!, prices: state.prices!, manualQuantities };
 }
-export function visibleKitchen(order: any, account: any, config: BridgeConfig) {
+export function visibleKitchen(order: any, account: any, config: BridgeConfig, items: any[] = []) {
   const k: BridgeState["kitchen"] = order.poster_sync?.kitchen;
-  if (k && (["claimed", "review"].includes(k.status) || k.revision === kitchenRevision(order.poster_sync))) {
+  const current = kitchenJob(order, account, config, items);
+  if (k && (["claimed", "review"].includes(k.status)
+    || sameCompletedRevision(order.poster_sync, current?.revision || kitchenRevision(order.poster_sync, k.manualQuantities)))) {
     return { status: k.status, updatedAt: k.updatedAt };
   }
-  return kitchenJob(order, account, config) ? { status: "waiting" as const } : undefined;
+  return current ? { status: "waiting" as const } : undefined;
 }
 async function kitchenSession(context: PosContext, token: string, database: any) {
   const session = await authenticatePos(context, token, false, database);
@@ -62,7 +82,11 @@ export async function pollKitchen(context: PosContext, token: string, database: 
   if (!heartbeat.rows.length) throw new PosterPosError(403, "Доступ каси відкликано.");
   if (!session.enabled) return { enabled: false, jobs: [] };
   const rows = (await database.query(`SELECT * FROM fb_orders
-    WHERE organization_id=$1 AND opened_at >= $2::timestamptz
+    WHERE organization_id=$1
+      AND EXISTS (SELECT 1 FROM fb_order_items si WHERE si.order_id=fb_orders.id
+        AND si.organization_id=fb_orders.organization_id AND si.status<>'cancelled'
+        AND si.requires_confirmation IS NOT TRUE AND si.confirmed_at IS NULL
+        AND si.sent_at >= $2::timestamptz)
       AND status NOT IN ('billed','cancelled','new_guest') AND coalesce(paid_amount,0)=0
       AND poster_sync->>'status'='synced'
       AND coalesce(poster_sync->'kitchen'->>'status','') NOT IN ('claimed','review')
@@ -70,9 +94,12 @@ export async function pollKitchen(context: PosContext, token: string, database: 
         OR poster_sync->'kitchen'->'quantities' IS DISTINCT FROM poster_sync->'quantities'
         OR poster_sync->'kitchen'->'prices' IS DISTINCT FROM poster_sync->'prices')
     ORDER BY opened_at LIMIT 100`, [session.orgId, session.bridge.kitchenActivatedAt])).rows;
-  return { enabled: true, jobs: rows.map((row: any) => kitchenJob(row, session.account, session.bridge)).filter(Boolean) };
+  const items = rows.length ? (await database.query(`SELECT * FROM fb_order_items
+    WHERE organization_id=$1 AND order_id=ANY($2::int[])`, [session.orgId, rows.map((row: any) => row.id)])).rows : [];
+  return { enabled: true, jobs: rows.map((row: any) => kitchenJob(row, session.account, session.bridge,
+    items.filter((item: any) => Number(item.order_id) === Number(row.id)))).filter(Boolean) };
 }
-type Claim = { orderId: number; revision: string; terminalOrderId: number };
+type Claim = { orderId: number; revision: string; terminalOrderId: number; manualQuantities: Record<string, number> };
 export async function claimKitchen(context: PosContext, token: string, input: Claim, database: any = pool, call = bridgeCall) {
   const client = await database.connect();
   let locked = false;
@@ -82,12 +109,15 @@ export async function claimKitchen(context: PosContext, token: string, input: Cl
     locked = (await client.query("SELECT pg_try_advisory_lock($1::int,$2::int) AS locked", [session.orgId, input.orderId])).rows[0]?.locked;
     if (!locked) throw new PosterPosError(409, "Рахунок зараз змінюється. Дочекайтеся синхронізації.");
     const order = (await client.query("SELECT * FROM fb_orders WHERE id=$1 AND organization_id=$2", [input.orderId, session.orgId])).rows[0];
-    const job = order && kitchenJob(order, session.account, session.bridge);
-    if (!job || job.revision !== input.revision) throw new PosterPosError(409, "Завдання бігунків змінилося або вже отримано касою.");
-    const state: BridgeState = order.poster_sync;
     const items = (await client.query("SELECT * FROM fb_order_items WHERE order_id=$1 AND organization_id=$2 ORDER BY id", [input.orderId, session.orgId])).rows;
+    const job = order && kitchenJob(order, session.account, session.bridge, items);
+    if (!job || job.revision !== input.revision || !input.manualQuantities
+      || Object.keys(input.manualQuantities).length !== Object.keys(job.manualQuantities).length
+      || Object.entries(job.manualQuantities).some(([id, qty]) => input.manualQuantities[id] !== qty))
+      throw new PosterPosError(409, "Завдання бігунків змінилося або потрібне оновлення касового модуля.");
+    const state: BridgeState = order.poster_sync;
     const plan = bridgePlan(order, items, session.bridge);
-    if (kitchenRevision({ ...state, ...plan }) !== job.revision) {
+    if (kitchenRevision({ ...state, ...plan }, job.manualQuantities) !== job.revision) {
       throw new PosterPosError(409, "Нові страви ще не синхронізовано з Poster.");
     }
     // A read failure or cashier edits cannot grant permission to print a stale bill.
@@ -96,7 +126,7 @@ export async function claimKitchen(context: PosContext, token: string, input: Cl
     const attemptId = randomBytes(32).toString("hex");
     const kitchen = { revision: job.revision, status: "claimed", attemptId,
       channelId: session.config.channelId, terminalOrderId: input.terminalOrderId, updatedAt: new Date().toISOString(),
-      quantities: state.quantities, prices: state.prices };
+      quantities: state.quantities, prices: state.prices, manualQuantities: job.manualQuantities };
     // Atomic configuration check after the provider read: revoked or re-paired terminals cannot claim.
     const saved = await client.query(`UPDATE fb_orders o SET poster_sync=jsonb_set(o.poster_sync,'{kitchen}',$3::jsonb)
       FROM organizations g WHERE o.id=$1 AND o.organization_id=$2 AND g.id=o.organization_id
