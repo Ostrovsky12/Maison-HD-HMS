@@ -39,3 +39,31 @@ MAISONHD_LEADS_EMAIL = "maisonhd2025@gmail.com"
 MAISONHD_LEADS_EMAIL_ENABLED = "true"
 POSTER_POS_APPLICATION_ID = "5571"
 SERVIO_PROXY_URL = "https://servio-proxy.maison-hd.com"
+
+[[ports]]
+localPort = 8080
+externalPort = 8080
+
+[[ports]]
+localPort = 8081
+externalPort = 8081
+
+[[ports]]
+localPort = 20600
+externalPort = 3001
+
+[[ports]]
+localPort = 22602
+externalPort = 3002
+
+[[ports]]
+localPort = 22938
+externalPort = 3000
+
+[[ports]]
+localPort = 25995
+externalPort = 3003
+
+[[ports]]
+localPort = 26242
+externalPort = 80
