@@ -69,6 +69,7 @@ interface Item {
   categoryEmoji: string;
   name: string;
   description?: string;
+  weight?: string;
   price: string;
   price_happy?: string;
   cookMinutes: number;
@@ -861,7 +862,7 @@ function ItemDialog({
   const allCats = categories; // for station derivation
 
   const blankItem: Partial<Item> = {
-    name: "", description: "", price: "0", price_happy: undefined,
+    name: "", description: "", weight: "", price: "0", price_happy: undefined,
     cookMinutes: 15, isAvailable: true, isPopular: false, isVegetarian: false,
     is_alcohol: false, is_stop_list: false, allergens: [], tags: [],
     vat_rate: 20, station: "kitchen_general", tech_card: [],
@@ -1108,11 +1109,16 @@ function ItemDialog({
               );
             })()}
 
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div>
                 <Label>Ціна (грн) *</Label>
                 <Input type="number" min="0" step="0.01" value={form.price || "0"}
                   onChange={e => set("price", e.target.value)} className="mt-1" />
+              </div>
+              <div>
+                <Label>Вага / об’єм</Label>
+                <Input value={form.weight || ""}
+                  onChange={e => set("weight", e.target.value)} className="mt-1" placeholder="350 г" />
               </div>
               <div>
                 <Label>Happy Hour (грн)</Label>
@@ -1786,7 +1792,7 @@ export default function FbMenu() {
   const saveItem = useMutation({
     mutationFn: async ({ data, modifierGroups }: { data: Partial<Item>; modifierGroups: ModifierGroup[] }) => {
       const payload = {
-        name: data.name, description: data.description, price: data.price,
+        name: data.name, description: data.description, weight: data.weight?.trim() || null, price: data.price,
         price_happy: data.price_happy || null,
         categoryId: data.categoryId, cookMinutes: data.cookMinutes,
         isAvailable: data.isAvailable, isPopular: data.isPopular, isVegetarian: data.isVegetarian,

@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
 import {
   ArrowLeft, Plus, CheckCircle2, Loader2, Search,
-  Leaf, Star, X, ChevronRight, Trash2, Receipt, Store,
+  X, ChevronRight, Trash2, Receipt, Store,
 } from "lucide-react";
 
 const ICON_MAP: Record<string, string> = {
@@ -30,7 +30,6 @@ export default function MenuPage() {
   const [search, setSearch] = useState("");
   const [added, setAdded] = useState<Record<number, boolean>>({});
   const [itemNotes, setItemNotes] = useState<Record<number, string>>({});
-  const [noteOpen, setNoteOpen] = useState<number | null>(null);
 
   // Portion picker state
   const [portionItem, setPortionItem] = useState<any | null>(null);
@@ -108,7 +107,6 @@ export default function MenuPage() {
     setPortionItem(item);
     setPortionQty(1);
     setPortionCustom("");
-    setNoteOpen(null);
   }
 
   function confirmPortion() {
@@ -256,7 +254,7 @@ export default function MenuPage() {
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto px-3 py-2 space-y-1.5">
+        <div className="flex-1 overflow-y-auto px-3 py-2.5">
           {!itemsData ? (
             <div className="flex justify-center py-8">
               <Loader2 className="w-5 h-5 animate-spin text-blue-400" />
@@ -266,62 +264,43 @@ export default function MenuPage() {
               <Search className="w-6 h-6 opacity-30" />
               <p className="text-sm">Нічого не знайдено</p>
             </div>
-          ) : visibleItems.map(item => {
-            const isAdded = added[item.id];
-            const isPending = addItem.isPending && addItem.variables?.itemId === item.id;
-            const note = itemNotes[item.id] || "";
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5 pb-4">
+              {visibleItems.map(item => {
+                const isAdded = added[item.id];
+                const isPending = addItem.isPending && addItem.variables?.itemId === item.id;
 
-            return (
-              <div key={item.id} className="bg-card border rounded-xl overflow-hidden">
-                <div className="flex items-center gap-2.5 px-3 py-2">
-                  {item.image_url && (
-                    <img src={item.image_url} alt={item.name}
-                      className="w-10 h-10 rounded-lg object-cover shrink-0" />
-                  )}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1">
-                      <span className="font-semibold text-sm leading-tight truncate">{item.name}</span>
-                      {item.is_popular && <Star className="w-3 h-3 text-amber-500 shrink-0" />}
-                      {item.is_vegetarian && <Leaf className="w-3 h-3 text-green-600 shrink-0" />}
-                    </div>
-                    <span className="font-bold text-sm text-blue-700">{parseFloat(item.price).toFixed(0)} ₴</span>
-                  </div>
+                return (
                   <button
-                    onClick={() => setNoteOpen(noteOpen === item.id ? null : item.id)}
-                    className="text-[10px] text-gray-400 underline shrink-0 py-1">
-                    нотатка
-                  </button>
-                  <button
+                    key={item.id}
+                    type="button"
                     onClick={() => openPortionPicker(item)}
-                    disabled={isPending || isAdded}
-                    className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all shrink-0 ${
+                    disabled={isPending}
+                    data-testid={`waiter-menu-card-${item.id}`}
+                    className={`relative flex flex-col justify-between text-left p-3.5 min-h-[88px] rounded-2xl border transition-all active:scale-[0.97] ${
                       isAdded
-                        ? "bg-green-100 text-green-700"
-                        : "bg-blue-600 text-white active:scale-95"
-                    }`}>
-                    {isPending
-                      ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      : isAdded
-                        ? <><CheckCircle2 className="w-3.5 h-3.5" /> ОК</>
-                        : <><Plus className="w-3.5 h-3.5" /> Додати</>
-                    }
+                        ? "bg-green-50 border-green-300 shadow-sm"
+                        : "bg-card border-border/80 shadow-xs hover:border-blue-300"
+                    }`}
+                  >
+                    <span className="font-semibold text-sm text-foreground leading-snug line-clamp-2 pr-4">
+                      {item.name}
+                    </span>
+                    <div className="flex items-center justify-between gap-2 pt-2">
+                      <span className="font-bold text-sm text-blue-700">
+                        {parseFloat(item.price).toFixed(0)} ₴
+                      </span>
+                      {isPending ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+                      ) : isAdded ? (
+                        <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0" />
+                      ) : null}
+                    </div>
                   </button>
-                </div>
-                {noteOpen === item.id && (
-                  <div className="px-3 pb-2 border-t pt-2">
-                    <input
-                      value={note}
-                      onChange={e => setItemNotes(n => ({ ...n, [item.id]: e.target.value }))}
-                      placeholder="Без цибулі, добре прожарити..."
-                      className="w-full px-3 py-1.5 rounded-lg border bg-muted text-xs focus:outline-none focus:ring-2 focus:ring-blue-400"
-                      autoFocus
-                      onKeyDown={e => { if (e.key === "Enter") openPortionPicker(item); }}
-                    />
-                  </div>
-                )}
-              </div>
-            );
-          })}
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -367,6 +346,16 @@ export default function MenuPage() {
                 value={portionCustom}
                 onChange={e => { setPortionCustom(e.target.value); setPortionQty(0); }}
                 placeholder="напр. 0.3"
+                className="w-full px-4 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+              />
+            </div>
+
+            <div>
+              <p className="text-xs text-muted-foreground mb-1.5 font-medium">Нотатка на кухню (опційно):</p>
+              <input
+                value={itemNotes[portionItem.id] || ""}
+                onChange={e => setItemNotes(n => ({ ...n, [portionItem.id]: e.target.value }))}
+                placeholder="Без цибулі, добре прожарити..."
                 className="w-full px-4 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
               />
             </div>

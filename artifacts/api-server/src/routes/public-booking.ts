@@ -922,7 +922,7 @@ router.get("/menu/:orgSlug", menuScrapeLimiter, async (req, res) => {
     // Keep the public menu query deliberately narrow. Some existing tenants
     // predate newer fb_items columns represented in the shared Drizzle schema.
     const { rows: items } = await pool.query(
-      `SELECT id, category_id AS "categoryId", name, description, price,
+      `SELECT id, category_id AS "categoryId", name, description, price, weight,
               cook_minutes AS "cookMinutes", is_vegetarian AS "isVegetarian",
               is_popular AS "isPopular", allergens, image_url AS "imageUrl"
        FROM fb_items

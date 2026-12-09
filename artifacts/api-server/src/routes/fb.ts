@@ -338,7 +338,7 @@ router.get("/items/lookup", requireAuth, async (req: any, res) => {
 router.post("/items", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
-    const { name, description, price, categoryId, cookMinutes, isAvailable = true, isPopular = false, isVegetarian = false,
+    const { name, description, price, weight, categoryId, cookMinutes, isAvailable = true, isPopular = false, isVegetarian = false,
       allergens, tags, sortOrder = 0, imageUrl,
       vat_rate = 20, is_alcohol = false, alcohol_volume_pct, uktzed_code, excise_code,
       volume_l, excise_group,
@@ -346,13 +346,13 @@ router.post("/items", requireAuth, async (req: any, res) => {
     } = req.body;
     const db_ = (db as any).$client;
     const r = await db_.query(
-      `INSERT INTO fb_items (organization_id, name, description, price, category_id, cook_minutes,
+      `INSERT INTO fb_items (organization_id, name, description, price, weight, category_id, cook_minutes,
          is_available, is_popular, is_vegetarian, allergens, tags, sort_order, image_url,
          vat_rate, is_alcohol, alcohol_volume_pct, uktzed_code, excise_code,
          volume_l, excise_group,
          station, legal_entity_id, ingredient_id, item_type)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING *`,
-      [orgId, name, description||null, price, categoryId||null, cookMinutes||15,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING *`,
+      [orgId, name, description||null, price, (typeof weight === "string" && weight.trim()) ? weight.trim() : null, categoryId||null, cookMinutes||15,
        isAvailable, isPopular, isVegetarian, allergens||null, tags||null, sortOrder, imageUrl||null,
        vat_rate||20, is_alcohol||false, alcohol_volume_pct||null, uktzed_code||null, excise_code||null,
        volume_l||null, excise_group||null,
@@ -366,7 +366,7 @@ router.patch("/items/:id", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const id = parseInt(req.params.id);
-    const { name, description, price, categoryId, cookMinutes, isAvailable, isPopular, isVegetarian,
+    const { name, description, price, weight, categoryId, cookMinutes, isAvailable, isPopular, isVegetarian,
       allergens, tags, sortOrder, imageUrl,
       vat_rate, is_alcohol, alcohol_volume_pct, uktzed_code, excise_code,
       volume_l, excise_group,
@@ -379,6 +379,9 @@ router.patch("/items/:id", requireAuth, async (req: any, res) => {
       ? (ingredient_id ?? null)
       : undefined;
     const imageUrlVal = req.body.hasOwnProperty("imageUrl") ? (imageUrl ?? null) : undefined;
+    const weightVal = req.body.hasOwnProperty("weight")
+      ? (typeof weight === "string" && weight.trim() ? weight.trim() : null)
+      : undefined;
     const stopListVal = req.body.hasOwnProperty("is_stop_list") ? (is_stop_list ?? false) : undefined;
     const techCardVal = req.body.hasOwnProperty("tech_card") ? (tech_card ?? null) : undefined;
     const taxGroupVal = req.body.hasOwnProperty("tax_group_id") ? (tax_group_id ?? null) : undefined;
@@ -414,6 +417,7 @@ router.patch("/items/:id", requireAuth, async (req: any, res) => {
          allergens          = CASE WHEN $34 = TRUE THEN $33::jsonb ELSE allergens END,
          tags               = CASE WHEN $36 = TRUE THEN $35::jsonb ELSE tags END,
          item_type          = COALESCE($37::varchar, item_type),
+         weight             = CASE WHEN $39 = TRUE THEN $38::varchar ELSE weight END,
          updated_at         = NOW()
        WHERE id = $18 AND organization_id = $19 RETURNING *`,
       [name||null, description||null, price??null, categoryId||null, cookMinutes??null,
@@ -440,6 +444,8 @@ router.patch("/items/:id", requireAuth, async (req: any, res) => {
        tagsVal ? JSON.stringify(tagsVal) : null,
        tagsVal !== undefined,
        item_type || null,
+       weightVal ?? null,
+       weightVal !== undefined,
       ]
     );
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });

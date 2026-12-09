@@ -45,7 +45,7 @@ type ModifierGroup = {
 };
 
 type Item = {
-  id: number; name: string; description?: string; price: string;
+  id: number; name: string; description?: string; weight?: string | null; price: string;
   cookMinutes?: number; isVegetarian?: boolean; isPopular?: boolean;
   allergens?: string[]; tags?: string[]; imageUrl?: string;
   modifier_groups?: ModifierGroup[];
@@ -685,45 +685,41 @@ export default function QrMenuPage() {
       <div className="px-5 pb-32 space-y-10 relative z-20 mt-4">
         {filteredCategories.map(cat => (
           <div key={cat.id} id={`category-${cat.id}`} className="scroll-mt-[150px]">
-            <h2 className="text-2xl font-serif text-[#2D2A26] mb-5 pl-1">
+            <h2 className="text-2xl font-serif text-[#2D2A26] mb-4 pl-1">
               {cleanString(cat.name)}
             </h2>
-            <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
               {cat.items.map(item => {
                 const requiredMods = hasRequiredModifiers(item);
                 const hasMods = getModifierGroups(item).length > 0;
-                
+                const inCartQty = cart
+                  .filter(c => c.item.id === item.id)
+                  .reduce((sum, c) => sum + c.quantity, 0);
+
                 return (
-                  <div 
-                    key={item.id} 
-                    className="flex gap-4 bg-white p-3.5 rounded-[1.25rem] shadow-sm border border-stone-100 cursor-pointer transition-transform active:scale-[0.98]"
+                  <div
+                    key={item.id}
+                    className="flex flex-col bg-white/95 backdrop-blur-sm p-2.5 rounded-[1.25rem] shadow-sm border border-stone-100 cursor-pointer transition-transform active:scale-[0.98]"
                     onClick={() => setSelectedItem(item)}
                     data-testid={`card-product-${item.id}`}
                   >
-                    <div className="flex-1 min-w-0 py-1 flex flex-col justify-center">
-                      <h3 className="font-serif text-[#2D2A26] text-base mb-1.5 pr-2 leading-tight">{cleanString(item.name)}</h3>
-                      {item.description && (
-                        <p className="text-sm text-[#7A756D] line-clamp-2 mb-3 pr-2 leading-relaxed">{item.description}</p>
-                      )}
-                      
-                      <div className="flex items-center justify-between mt-auto">
-                        <div className="font-medium text-[#A37346] text-sm">{fmtMoney(item.price)}</div>
-                        <div className="flex gap-1.5">
-                           {item.isVegetarian && <Leaf className="w-3.5 h-3.5 text-green-600" />}
-                           {item.cookMinutes && <div className="flex items-center text-[10px] text-stone-400 gap-0.5"><Clock className="w-3 h-3"/> {item.cookMinutes}m</div>}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="w-[104px] h-[104px] shrink-0 rounded-xl bg-stone-50 relative overflow-hidden">
+                    <div className="w-full aspect-square rounded-xl bg-[#F9F8F6] relative overflow-hidden mb-2.5">
                       {item.imageUrl ? (
-                        <img src={item.imageUrl} alt="" className="w-full h-full object-cover" onError={e => { e.currentTarget.style.display = 'none'; }} />
+                        <img src={item.imageUrl} alt={cleanString(item.name)} className="w-full h-full object-cover" onError={e => { e.currentTarget.style.display = 'none'; }} />
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center bg-[#F9F8F6]">
-                          <span className="text-2xl font-serif text-stone-300 uppercase">{cleanString(item.name).charAt(0)}</span>
+                        <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#F7F1E8] to-[#EDE3D5]">
+                          <span className="text-3xl font-serif text-[#B99A78] uppercase">{cleanString(item.name).charAt(0)}</span>
                         </div>
                       )}
-                      <button 
-                        className="absolute bottom-1.5 right-1.5 w-8 h-8 bg-white/95 backdrop-blur rounded-full flex items-center justify-center shadow-sm text-[#2D2A26]"
+                      {inCartQty > 0 && (
+                        <span className="absolute top-2 left-2 min-w-6 h-6 px-1.5 rounded-full bg-[#A37346] text-white text-xs font-semibold flex items-center justify-center shadow-sm">
+                          {inCartQty}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`Додати ${cleanString(item.name)}`}
+                        className="absolute bottom-2 right-2 w-8 h-8 bg-white/95 backdrop-blur rounded-full flex items-center justify-center shadow-md border border-stone-100 text-[#2D2A26] active:scale-90 transition-transform"
                         onClick={(e) => {
                           e.stopPropagation();
                           if (requiredMods || hasMods) {
@@ -742,6 +738,14 @@ export default function QrMenuPage() {
                       >
                         <Plus className="w-4 h-4" />
                       </button>
+                    </div>
+                    <div className="px-0.5 flex-1 flex flex-col justify-between gap-1">
+                      <h3 className="font-serif text-[#2D2A26] text-[15px] leading-snug line-clamp-2">
+                        {cleanString(item.name)}
+                      </h3>
+                      <div className="font-semibold text-[#A37346] text-sm pt-0.5">
+                        {fmtMoney(item.price)}
+                      </div>
                     </div>
                   </div>
                 );
@@ -792,7 +796,24 @@ export default function QrMenuPage() {
               
               <div className="px-5 mb-8 mt-4">
                 <h2 className="text-2xl font-serif text-[#2D2A26] mb-2 leading-tight">{selectedItem ? cleanString(selectedItem.name) : ""}</h2>
-                <p className="text-lg text-[#A37346] font-medium mb-4">{fmtMoney(selectedItem?.price)}</p>
+                <div className="flex flex-wrap items-center gap-2.5 mb-4">
+                  <p className="text-lg text-[#A37346] font-semibold">{fmtMoney(selectedItem?.price)}</p>
+                  {selectedItem?.weight && (
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-stone-100 text-[#5C574F] text-xs font-medium" data-testid="text-item-weight">
+                      {selectedItem.weight}
+                    </span>
+                  )}
+                  {selectedItem?.cookMinutes ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-stone-100 text-[#7A756D] text-xs">
+                      <Clock className="w-3 h-3" /> {selectedItem.cookMinutes} хв
+                    </span>
+                  ) : null}
+                  {selectedItem?.isVegetarian && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-green-50 text-green-700 text-xs font-medium">
+                      <Leaf className="w-3 h-3" /> Вегетаріанська
+                    </span>
+                  )}
+                </div>
                 {selectedItem?.description && (
                   <p className="text-[#7A756D] leading-relaxed text-sm">{selectedItem.description}</p>
                 )}
