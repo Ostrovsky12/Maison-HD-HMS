@@ -35,6 +35,20 @@ export interface ServioCabinetBooking {
   categoryName: string;
   rateName: string;
   client: ServioClientSummary | null;
+  clients: ServioClientSummary[];
+}
+
+export interface AdditionalGuestInput {
+  clientId?: number | null;
+  lastName: string;
+  firstName: string;
+  middleName?: string;
+  birthDay?: string;
+  documentType?: string;
+  documentSeries?: string;
+  documentNumber?: string;
+  phone?: string;
+  isChild?: boolean;
 }
 
 export interface ServioRegistrationInput {
@@ -51,6 +65,8 @@ export interface ServioRegistrationInput {
   documentNumber?: string;
   carNumber?: string;
   notes?: string;
+  arrivalEta?: string;
+  additionalGuests?: AdditionalGuestInput[];
 }
 
 export function normalizePhoneDigits(raw: string): string {
@@ -193,8 +209,11 @@ function mapGuestEntryToCabinetBooking(entry: any): ServioCabinetBooking | null 
   if (!Number.isInteger(guestId) || guestId <= 0) return null;
   if (status !== 0 && status !== 2) return null;
 
-  const clients = Array.isArray(g.Clients) ? g.Clients : [];
-  const client = extractClientSummary(clients[0]);
+  const rawClients = Array.isArray(g.Clients) ? g.Clients : [];
+  const clients = rawClients
+    .map(extractClientSummary)
+    .filter((c: ServioClientSummary | null): c is ServioClientSummary => c !== null);
+  const client = clients[0] || null;
 
   const categoryName =
     String(entry?.Room?.RoomType?.RoomTypeName || "").trim() || "Котедж / Номер";
@@ -212,6 +231,7 @@ function mapGuestEntryToCabinetBooking(entry: any): ServioCabinetBooking | null 
     categoryName,
     rateName: String(g.PriceListName || "").trim(),
     client,
+    clients,
   };
 }
 
@@ -319,7 +339,9 @@ export async function syncGuestRegistrationToServio(
   }
 
   const mapped = mapGuestEntryToCabinetBooking(entry);
+  const existingClients = mapped?.clients || [];
   const existingClientId = mapped?.client?.clientId ?? null;
+  const existingClientIdSet = new Set(existingClients.map((c) => c.clientId));
   const categoryName = mapped?.categoryName || "Котедж / Номер";
   const arrivalDate = mapped?.arrivalDateTime || "";
   const departureDate = mapped?.departureDateTime || "";
@@ -329,6 +351,14 @@ export async function syncGuestRegistrationToServio(
     : undefined;
 
   const formattedPhone = input.phone.trim();
+  const additionalGuests = Array.isArray(input.additionalGuests)
+    ? input.additionalGuests.filter((g) => g && (g.lastName?.trim() || g.firstName?.trim()))
+    : [];
+
+  const clientsToAdd: number[] = [];
+  let primaryClientId: number | null = existingClientId;
+  let primarySynced = false;
+  let primaryNote = "";
 
   try {
     if (existingClientId) {
@@ -351,102 +381,161 @@ export async function syncGuestRegistrationToServio(
         UpdateFields: updateFields,
       });
 
-      if (Number(updRes?.ErrorCode) !== 0) {
-        return {
-          synced: false,
-          clientId: existingClientId,
-          categoryName,
-          arrivalDate,
-          departureDate,
-          note: `UpdateClient error ${updRes?.ErrorCode}: ${updRes?.ErrorText || ""}`.trim(),
-        };
+      if (Number(updRes?.ErrorCode) === 0) {
+        primarySynced = true;
+        primaryNote = "Оновлено дані основного гостя в Servio";
+      } else {
+        primaryNote = `UpdateClient error ${updRes?.ErrorCode}: ${updRes?.ErrorText || ""}`.trim();
+      }
+    } else {
+      // No client attached yet — create new client in Servio and attach to booking
+      const addPayload: Record<string, unknown> = {
+        LastName: input.lastName.trim(),
+        Iso3Country: "UKR",
+        FirstName: input.firstName.trim(),
+        MiddleName: (input.middleName || "").trim(),
+        Phone: formattedPhone,
+        Email: (input.email || "").trim(),
+      };
+      if (input.birthDay?.trim()) {
+        addPayload.BirthDay = input.birthDay.trim();
+      }
+      if (preferences) {
+        addPayload.Preferences = preferences;
+      }
+      if (input.documentNumber?.trim()) {
+        addPayload.Documents = [
+          {
+            DocumentType: input.documentType?.trim() || "Passport",
+            DocumentSeries: (input.documentSeries || "").trim(),
+            DocumentNumber: input.documentNumber.trim(),
+          },
+        ];
       }
 
-      if (input.notes?.trim()) {
-        await callServioExternal(config, "UpdateGuest", {
-          GuestID: input.guestId,
-          Comment: `Онлайн-анкета підписана. Побажання: ${input.notes.trim()}`,
-          UpdateFields: {},
-        }).catch(() => {});
+      const addRes = await callServioExternal(config, "AddClient", addPayload);
+      if (Number(addRes?.ErrorCode) === 0) {
+        primarySynced = true;
+        const searchRes = await callServioExternal(config, "SearchClients", {
+          Phones: [normalizePhoneDigits(formattedPhone).slice(-9)],
+          LastName: input.lastName.trim(),
+          MaxRecordsCount: 5,
+        }).catch(() => null);
+        const createdClient = Array.isArray(searchRes?.Clients)
+          ? searchRes.Clients.sort((a: any, b: any) => Number(b.ClientID || 0) - Number(a.ClientID || 0))[0]
+          : null;
+        primaryClientId = createdClient ? Number(createdClient.ClientID) : null;
+        if (primaryClientId && Number.isInteger(primaryClientId)) {
+          clientsToAdd.push(primaryClientId);
+        }
+        primaryNote = "Створено основного гостя в Servio";
+      } else {
+        primaryNote = `AddClient error ${addRes?.ErrorCode}: ${addRes?.ErrorText || ""}`.trim();
       }
-
-      return {
-        synced: true,
-        clientId: existingClientId,
-        categoryName,
-        arrivalDate,
-        departureDate,
-        note: "Оновлено анкету клієнта в Servio",
-      };
     }
 
-    // No client attached yet — create new client in Servio and attach to booking
-    const addPayload: Record<string, unknown> = {
-      LastName: input.lastName.trim(),
-      Iso3Country: "UKR",
-      FirstName: input.firstName.trim(),
-      MiddleName: (input.middleName || "").trim(),
-      Phone: formattedPhone,
-      Email: (input.email || "").trim(),
-    };
-    if (input.birthDay?.trim()) {
-      addPayload.BirthDay = input.birthDay.trim();
-    }
-    if (preferences) {
-      addPayload.Preferences = preferences;
-    }
-    if (input.documentNumber?.trim()) {
-      addPayload.Documents = [
-        {
-          DocumentType: input.documentType?.trim() || "Passport",
-          DocumentSeries: (input.documentSeries || "").trim(),
-          DocumentNumber: input.documentNumber.trim(),
-        },
-      ];
+    // Sync additional guests (2..N) to Servio as clients attached to the same GuestID
+    let extraSyncedCount = 0;
+    for (const extra of additionalGuests.slice(0, 12)) {
+      try {
+        const extraLast = (extra.lastName || "").trim();
+        const extraFirst = (extra.firstName || "").trim();
+        if (!extraLast || !extraFirst) continue;
+
+        if (extra.clientId && existingClientIdSet.has(Number(extra.clientId))) {
+          const updExtraFields: Record<string, unknown> = {
+            LastName: extraLast,
+            FirstName: extraFirst,
+            MiddleName: (extra.middleName || "").trim(),
+          };
+          if (extra.phone?.trim()) updExtraFields.Phone = extra.phone.trim();
+          if (extra.birthDay?.trim()) updExtraFields.BirthDay = extra.birthDay.trim();
+          const updExtra = await callServioExternal(config, "UpdateClient", {
+            ClientID: Number(extra.clientId),
+            UpdateFields: updExtraFields,
+          });
+          if (Number(updExtra?.ErrorCode) === 0) extraSyncedCount++;
+        } else {
+          const extraPayload: Record<string, unknown> = {
+            LastName: extraLast,
+            Iso3Country: "UKR",
+            FirstName: extraFirst,
+            MiddleName: (extra.middleName || "").trim(),
+            Phone: extra.phone?.trim() || formattedPhone,
+          };
+          if (extra.birthDay?.trim()) extraPayload.BirthDay = extra.birthDay.trim();
+          if (extra.documentNumber?.trim()) {
+            extraPayload.Documents = [
+              {
+                DocumentType: extra.documentType?.trim() || "Passport",
+                DocumentSeries: (extra.documentSeries || "").trim(),
+                DocumentNumber: extra.documentNumber.trim(),
+              },
+            ];
+          }
+          const addExtra = await callServioExternal(config, "AddClient", extraPayload);
+          if (Number(addExtra?.ErrorCode) === 0) {
+            extraSyncedCount++;
+            const searchExtra = await callServioExternal(config, "SearchClients", {
+              LastName: extraLast,
+              FirstName: extraFirst,
+              MaxRecordsCount: 5,
+            }).catch(() => null);
+            const foundExtra = Array.isArray(searchExtra?.Clients)
+              ? searchExtra.Clients.sort((a: any, b: any) => Number(b.ClientID || 0) - Number(a.ClientID || 0))[0]
+              : null;
+            const extraClientId = foundExtra ? Number(foundExtra.ClientID) : null;
+            if (extraClientId && Number.isInteger(extraClientId) && !existingClientIdSet.has(extraClientId)) {
+              clientsToAdd.push(extraClientId);
+              existingClientIdSet.add(extraClientId);
+            }
+          }
+        }
+      } catch {
+        // Keep going for remaining guests
+      }
     }
 
-    const addRes = await callServioExternal(config, "AddClient", addPayload);
-    if (Number(addRes?.ErrorCode) !== 0) {
-      return {
-        synced: false,
-        clientId: null,
-        categoryName,
-        arrivalDate,
-        departureDate,
-        note: `AddClient error ${addRes?.ErrorCode}: ${addRes?.ErrorText || ""}`.trim(),
-      };
+    // Build structured booking comment for reception in Servio
+    const commentParts: string[] = [
+      `Онлайн Check-in підтверджено (гостей: ${1 + additionalGuests.length})`,
+    ];
+    if (input.arrivalEta?.trim()) {
+      commentParts.push(`Приїзд: ${input.arrivalEta.trim()}`);
+    }
+    if (input.carNumber?.trim()) {
+      commentParts.push(`Авто: ${input.carNumber.trim()}`);
+    }
+    if (additionalGuests.length > 0) {
+      const names = additionalGuests
+        .map((g) => {
+          const full = [g.lastName, g.firstName].filter(Boolean).join(" ").trim();
+          return g.isChild ? `${full} (дит.)` : full;
+        })
+        .filter(Boolean)
+        .join(", ");
+      if (names) commentParts.push(`Супровід: ${names}`);
+    }
+    if (input.notes?.trim()) {
+      commentParts.push(`Побажання: ${input.notes.trim()}`);
     }
 
-    // Locate the newly created client and link to GuestID
-    const searchRes = await callServioExternal(config, "SearchClients", {
-      Phones: [normalizePhoneDigits(formattedPhone).slice(-9)],
-      LastName: input.lastName.trim(),
-      MaxRecordsCount: 5,
-    });
-    const createdClient = Array.isArray(searchRes?.Clients)
-      ? searchRes.Clients.sort((a: any, b: any) => Number(b.ClientID || 0) - Number(a.ClientID || 0))[0]
-      : null;
-    const newClientId = createdClient ? Number(createdClient.ClientID) : null;
-
-    if (newClientId && Number.isInteger(newClientId)) {
-      await callServioExternal(config, "UpdateGuest", {
-        GuestID: input.guestId,
-        Comment: input.notes?.trim()
-          ? `Онлайн-анкета підписана. Побажання: ${input.notes.trim()}`
-          : "Онлайн-анкета підписана гостем",
-        UpdateFields: {
-          ClientsToAdd: [newClientId],
-        },
-      }).catch(() => {});
-    }
+    await callServioExternal(config, "UpdateGuest", {
+      GuestID: input.guestId,
+      Comment: commentParts.join(" | ").slice(0, 500),
+      UpdateFields: clientsToAdd.length > 0 ? { ClientsToAdd: clientsToAdd } : {},
+    }).catch(() => {});
 
     return {
-      synced: true,
-      clientId: newClientId,
+      synced: primarySynced,
+      clientId: primaryClientId,
       categoryName,
       arrivalDate,
       departureDate,
-      note: newClientId ? "Створено та прив’язано анкету в Servio" : "Створено анкету в Servio",
+      note:
+        additionalGuests.length > 0
+          ? `${primaryNote}; додаткових гостей: ${extraSyncedCount}/${additionalGuests.length}`
+          : primaryNote,
     };
   } catch (err: any) {
     return {
@@ -456,6 +545,76 @@ export async function syncGuestRegistrationToServio(
       arrivalDate,
       departureDate,
       note: err?.message || "sync_failed",
+    };
+  }
+}
+
+export async function syncOnlineCheckOutToServio(input: {
+  guestId: number;
+  verifiedPhoneDigits: string;
+  checkoutTime: string;
+  checkoutNotes?: string;
+}): Promise<{
+  synced: boolean;
+  categoryName: string;
+  arrivalDate: string;
+  departureDate: string;
+  guestName: string;
+  note: string;
+}> {
+  const config = getServioExternalConfig();
+
+  const checkRes = await callServioExternal(config, "GetGuestsModified", {
+    Hotels: [config.hotelId],
+    GuestsID: [String(input.guestId)],
+    GuestStatus: [0, 2],
+    isNeedClientInfo: "1",
+    isNeedDocumentsInfo: "1",
+  });
+  if (Number(checkRes?.ErrorCode) !== 0) {
+    throw new Error("servio_booking_verify_failed");
+  }
+  const entry = (checkRes?.Hotels?.[0]?.Guests || []).find(
+    (e: any) => Number(e?.Guest?.GuestID) === input.guestId,
+  );
+  if (!entry || !entryMatchesPhone(entry, input.verifiedPhoneDigits)) {
+    throw new Error("booking_phone_mismatch");
+  }
+
+  const mapped = mapGuestEntryToCabinetBooking(entry);
+  const categoryName = mapped?.categoryName || "Котедж / Номер";
+  const arrivalDate = mapped?.arrivalDateTime || "";
+  const departureDate = mapped?.departureDateTime || "";
+  const guestName = mapped?.guestName || "Гість";
+
+  const commentParts = [`Онлайн Check-out підтверджено. Плановий виїзд: ${input.checkoutTime.trim()}`];
+  if (input.checkoutNotes?.trim()) {
+    commentParts.push(`Коментар: ${input.checkoutNotes.trim()}`);
+  }
+
+  try {
+    const upd = await callServioExternal(config, "UpdateGuest", {
+      GuestID: input.guestId,
+      Comment: commentParts.join(" | ").slice(0, 500),
+      UpdateFields: {},
+    });
+    const ok = Number(upd?.ErrorCode) === 0;
+    return {
+      synced: ok,
+      categoryName,
+      arrivalDate,
+      departureDate,
+      guestName,
+      note: ok ? "Передано позначку Check-out у Servio" : `UpdateGuest error ${upd?.ErrorCode}`,
+    };
+  } catch (err: any) {
+    return {
+      synced: false,
+      categoryName,
+      arrivalDate,
+      departureDate,
+      guestName,
+      note: err?.message || "checkout_sync_failed",
     };
   }
 }
