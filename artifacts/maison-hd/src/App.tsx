@@ -121,6 +121,7 @@ import NightAuditPage from "@/pages/night-audit";
 import PackagesPage from "@/pages/packages";
 import QrOrderingPage from "@/pages/qr-ordering";
 import QrMenuPage from "@/pages/qr-menu";
+import ServioGuestCabinetPage from "@/pages/servio-guest-cabinet";
 import LoyaltyPage from "@/pages/loyalty";
 import StaffSchedulePage from "@/pages/staff-schedule";
 import UpsellPage from "@/pages/upsell";
@@ -355,6 +356,7 @@ function Router() {
       <Route path="/telephony"><ProtectedRoute component={TelephonyPage} /></Route>
       <Route path="/qr-menu/:orgSlug/:tableId" component={QrMenuPage} />
       <Route path="/qr-menu/:orgSlug" component={QrMenuPage} />
+      <Route path="/cabinet/:orgSlug" component={ServioGuestCabinetPage} />
       <Route path="/tech"><ProtectedRoute component={TechPage} /></Route>
       <Route path="/legal/:doc" component={LegalPage} />
       <Route path="/legal" component={LegalPage} />
@@ -376,7 +378,7 @@ function ConditionalHelp() {
   const { data: user } = useGetMe();
   const [location] = useLocation();
   // DOGODA's guest page is not an admin workspace, including its private preview.
-  if (!user || /^\/booking\/dogoda(?:\/|$|\?)/.test(location)) return null;
+  if (!user || /^\/(?:booking\/dogoda|cabinet\/|qr-menu\/)(?:\/|$|\?)/.test(location)) return null;
   return <HelpAssistant />;
 }
 

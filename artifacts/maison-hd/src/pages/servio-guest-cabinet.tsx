@@ -1,0 +1,913 @@
+import React, { useState, useRef, useEffect } from "react";
+import { useParams } from "wouter";
+import {
+  Phone, Calendar, Users, Home, CheckCircle2, FileText,
+  MapPin, ArrowLeft, Loader2, Eraser, ShieldCheck, Compass, UtensilsCrossed,
+  ChevronDown, ChevronUp, LogOut, AlertCircle,
+} from "lucide-react";
+
+const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") || "";
+const API_BASE = BASE.replace("/maison-hd", "") + "/api/public/servio-cabinet";
+
+interface ServioClientPrefill {
+  clientId: number;
+  lastName: string;
+  firstName: string;
+  middleName: string;
+  phone: string;
+  email: string;
+  birthDay: string;
+  documentType: string;
+  documentSeries: string;
+  documentNumber: string;
+  carNumber: string;
+}
+
+interface SavedRegistration {
+  signedAt: string;
+  syncedToServio: boolean;
+  lastName: string;
+  firstName: string;
+  middleName: string;
+  email: string;
+  birthDay: string;
+  documentType: string;
+  documentSeries: string;
+  documentNumber: string;
+  carNumber: string;
+  notes: string;
+}
+
+interface CabinetBooking {
+  guestId: number;
+  status: number;
+  statusLabel: string;
+  guestName: string;
+  arrivalDateTime: string;
+  departureDateTime: string;
+  nightsCount: number;
+  adults: number;
+  children: number;
+  categoryName: string;
+  rateName: string;
+  client: ServioClientPrefill | null;
+  registration: SavedRegistration | null;
+}
+
+const DOC_TYPES = [
+  { value: "Passport", label: "Паспорт громадянина України / ID-картка" },
+  { value: "InternationalPassport", label: "Закордонний паспорт" },
+  { value: "DrivingLicence", label: "Посвідчення водія" },
+  { value: "ForeignCitizenPassport", label: "Паспорт іноземного громадянина" },
+];
+
+function formatUaDate(raw: string): string {
+  if (!raw) return "—";
+  const iso = raw.replace(" ", "T");
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return raw.slice(0, 10);
+  return d.toLocaleDateString("uk-UA", { day: "numeric", month: "long", year: "numeric" });
+}
+
+function splitGuestName(full: string): { lastName: string; firstName: string; middleName: string } {
+  const parts = full.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 3) return { lastName: parts[0], firstName: parts[1], middleName: parts.slice(2).join(" ") };
+  if (parts.length === 2) return { lastName: parts[0], firstName: parts[1], middleName: "" };
+  return { lastName: parts[0] || "", firstName: "", middleName: "" };
+}
+
+function SignaturePad({
+  onChange,
+}: {
+  onChange: (dataUrl: string) => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawingRef = useRef(false);
+  const [hasStroke, setHasStroke] = useState(false);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = Math.max(300, Math.round(rect.width * ratio));
+    canvas.height = Math.round(160 * ratio);
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.scale(ratio, ratio);
+      ctx.lineWidth = 2.2;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "#1F2922";
+    }
+  }, []);
+
+  const getPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current!;
+    const rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    canvas.setPointerCapture(e.pointerId);
+    drawingRef.current = true;
+    const { x, y } = getPoint(e);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!drawingRef.current) return;
+    const ctx = canvasRef.current?.getContext("2d");
+    if (!ctx) return;
+    const { x, y } = getPoint(e);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+    if (!hasStroke) setHasStroke(true);
+  };
+
+  const handlePointerUp = () => {
+    if (!drawingRef.current) return;
+    drawingRef.current = false;
+    const canvas = canvasRef.current;
+    if (canvas && hasStroke) {
+      onChange(canvas.toDataURL("image/png"));
+    }
+  };
+
+  const clear = () => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    setHasStroke(false);
+    onChange("");
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="text-sm font-medium text-[#242925]">Підпис гостя *</span>
+        <button
+          type="button"
+          onClick={clear}
+          className="inline-flex items-center gap-1 text-xs text-[#5E6860] hover:text-[#242925]"
+        >
+          <Eraser className="w-3.5 h-3.5" /> Очистити
+        </button>
+      </div>
+      <div className="relative rounded-2xl border border-[#D8D5CE] bg-white overflow-hidden touch-none">
+        <canvas
+          ref={canvasRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          className="w-full h-[160px] block cursor-crosshair"
+          data-testid="canvas-signature"
+        />
+        {!hasStroke && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-[#9AA09B]">
+            Поставте підпис пальцем або курсором
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function ServioGuestCabinetPage() {
+  const params = useParams<{ orgSlug: string }>();
+  const orgSlug = (params.orgSlug || "dogoda").toLowerCase();
+
+  const [phoneInput, setPhoneInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [notFound, setNotFound] = useState(false);
+
+  const [orgName, setOrgName] = useState("Dogoda Resorts");
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [bookings, setBookings] = useState<CabinetBooking[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [view, setView] = useState<"lookup" | "cabinet" | "form">("lookup");
+
+  // Registration form fields
+  const [lastName, setLastName] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [middleName, setMiddleName] = useState("");
+  const [regPhone, setRegPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [birthDay, setBirthDay] = useState("");
+  const [documentType, setDocumentType] = useState("Passport");
+  const [documentSeries, setDocumentSeries] = useState("");
+  const [documentNumber, setDocumentNumber] = useState("");
+  const [carNumber, setCarNumber] = useState("");
+  const [notes, setNotes] = useState("");
+  const [agreedRules, setAgreedRules] = useState(false);
+  const [agreedTerms, setAgreedTerms] = useState(false);
+  const [agreedSafety, setAgreedSafety] = useState(false);
+  const [signatureDataUrl, setSignatureDataUrl] = useState("");
+  const [showFullRules, setShowFullRules] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [justSignedMsg, setJustSignedMsg] = useState("");
+
+  const activeBooking = bookings[activeIndex] || null;
+
+  const populateFormFromBooking = (b: CabinetBooking) => {
+    const reg = b.registration;
+    const cl = b.client;
+    const fallbackName = splitGuestName(b.guestName);
+
+    setLastName(reg?.lastName || cl?.lastName || fallbackName.lastName);
+    setFirstName(reg?.firstName || cl?.firstName || fallbackName.firstName);
+    setMiddleName(reg?.middleName || cl?.middleName || fallbackName.middleName);
+    setRegPhone(cl?.phone || phoneInput.trim());
+    setEmail(reg?.email || cl?.email || "");
+    setBirthDay(reg?.birthDay || cl?.birthDay || "");
+    setDocumentType(reg?.documentType || cl?.documentType || "Passport");
+    setDocumentSeries(reg?.documentSeries || cl?.documentSeries || "");
+    setDocumentNumber(reg?.documentNumber || cl?.documentNumber || "");
+    setCarNumber(reg?.carNumber || cl?.carNumber || "");
+    setNotes(reg?.notes || "");
+    setAgreedRules(false);
+    setAgreedTerms(false);
+    setAgreedSafety(false);
+    setSignatureDataUrl("");
+    setFormError("");
+  };
+
+  const handleLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setNotFound(false);
+    setJustSignedMsg("");
+
+    const digits = phoneInput.replace(/\D/g, "");
+    if (digits.length < 9) {
+      setError("Введіть коректний номер телефону (наприклад, +380 97 123 45 67).");
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/${encodeURIComponent(orgSlug)}/lookup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: phoneInput.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data?.error || "Не вдалося перевірити бронювання.");
+        setLoading(false);
+        return;
+      }
+
+      if (data?.org?.name) setOrgName(data.org.name);
+      const list: CabinetBooking[] = Array.isArray(data?.bookings) ? data.bookings : [];
+      if (list.length === 0) {
+        setNotFound(true);
+        setLoading(false);
+        return;
+      }
+
+      setSessionToken(data.sessionToken || null);
+      setBookings(list);
+      setActiveIndex(0);
+      setView("cabinet");
+    } catch {
+      setError("Помилка з’єднання із сервером. Спробуйте ще раз.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openRegistrationForm = () => {
+    if (!activeBooking) return;
+    populateFormFromBooking(activeBooking);
+    setView("form");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleSubmitRegistration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeBooking || !sessionToken) return;
+    setFormError("");
+
+    if (!lastName.trim() || !firstName.trim()) {
+      setFormError("Заповніть прізвище та ім’я гостя.");
+      return;
+    }
+    if (!documentNumber.trim()) {
+      setFormError("Вкажіть номер паспорта або документа.");
+      return;
+    }
+    if (!agreedRules || !agreedTerms || !agreedSafety) {
+      setFormError("Потрібно підтвердити ознайомлення з усіма трьома пунктами правил.");
+      return;
+    }
+    if (!signatureDataUrl) {
+      setFormError("Додайте ваш підпис перед відправкою.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE}/${encodeURIComponent(orgSlug)}/registration`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionToken,
+          guestId: activeBooking.guestId,
+          lastName: lastName.trim(),
+          firstName: firstName.trim(),
+          middleName: middleName.trim(),
+          phone: regPhone.trim() || phoneInput.trim(),
+          email: email.trim(),
+          birthDay: birthDay.trim(),
+          documentType,
+          documentSeries: documentSeries.trim(),
+          documentNumber: documentNumber.trim(),
+          carNumber: carNumber.trim(),
+          notes: notes.trim(),
+          agreedRules,
+          agreedTerms,
+          agreedSafety,
+          signatureDataUrl,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setFormError(data?.error || "Не вдалося зберегти анкету.");
+        setSubmitting(false);
+        return;
+      }
+
+      const updatedReg: SavedRegistration = {
+        signedAt: data.signedAt || new Date().toISOString(),
+        syncedToServio: Boolean(data.syncedToServio),
+        lastName: lastName.trim(),
+        firstName: firstName.trim(),
+        middleName: middleName.trim(),
+        email: email.trim(),
+        birthDay: birthDay.trim(),
+        documentType,
+        documentSeries: documentSeries.trim(),
+        documentNumber: documentNumber.trim(),
+        carNumber: carNumber.trim(),
+        notes: notes.trim(),
+      };
+
+      setBookings((prev) =>
+        prev.map((b, i) => (i === activeIndex ? { ...b, registration: updatedReg } : b)),
+      );
+      setJustSignedMsg("Реєстраційну картку підписано та передано адміністратору.");
+      setView("cabinet");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch {
+      setFormError("Помилка з’єднання. Спробуйте ще раз.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const resetSession = () => {
+    setSessionToken(null);
+    setBookings([]);
+    setActiveIndex(0);
+    setJustSignedMsg("");
+    setError("");
+    setNotFound(false);
+    setView("lookup");
+  };
+
+  return (
+    <div className="min-h-[100dvh] bg-[#F8F7F4] text-[#242925] flex flex-col">
+      {/* Header */}
+      <header className="sticky top-0 z-30 bg-[#F8F7F4]/95 backdrop-blur-md border-b border-[#E7E4DC]">
+        <div className="max-w-lg mx-auto px-5 py-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            {view === "form" && (
+              <button
+                type="button"
+                onClick={() => setView("cabinet")}
+                className="w-9 h-9 rounded-full bg-white border border-[#E2DFD7] flex items-center justify-center text-[#242925] shrink-0"
+                aria-label="Назад до кабінету"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
+            <div className="min-w-0">
+              <p className="text-[11px] uppercase tracking-[0.18em] text-[#3D6B4F] font-semibold">
+                {orgSlug === "dogoda" ? "DOGODA RESORTS" : orgName}
+              </p>
+              <h1 className="text-lg font-serif leading-tight truncate">
+                {view === "form" ? "Реєстраційна картка" : "Особистий кабінет гостя"}
+              </h1>
+            </div>
+          </div>
+
+          {view !== "lookup" && (
+            <button
+              type="button"
+              onClick={resetSession}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5E6860] hover:text-[#242925] px-3 py-1.5 rounded-full bg-white border border-[#E2DFD7]"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Вийти
+            </button>
+          )}
+        </div>
+      </header>
+
+      <main className="flex-1 w-full max-w-lg mx-auto px-5 py-6 pb-16">
+        {/* ─── STEP 1: PHONE LOOKUP ─────────────────────────────────── */}
+        {view === "lookup" && (
+          <div className="space-y-6">
+            <div className="bg-white rounded-3xl p-6 shadow-sm border border-[#E7E4DC] space-y-5">
+              <div className="w-12 h-12 rounded-2xl bg-[#3D6B4F]/10 text-[#3D6B4F] flex items-center justify-center">
+                <Phone className="w-6 h-6" />
+              </div>
+
+              <div className="space-y-1.5">
+                <h2 className="text-2xl font-serif text-[#242925]">Знайти ваше бронювання</h2>
+                <p className="text-sm text-[#5E6860] leading-relaxed">
+                  Введіть номер телефону, на який оформлено бронювання, щоб переглянути деталі заїзду та заповнити реєстраційну картку гостя онлайн.
+                </p>
+              </div>
+
+              <form onSubmit={handleLookup} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-[#5E6860] mb-2">
+                    Номер телефону
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    value={phoneInput}
+                    onChange={(e) => setPhoneInput(e.target.value)}
+                    placeholder="+380 97 000 00 00"
+                    className="w-full h-13 px-4 py-3.5 rounded-2xl bg-[#F8F7F4] border border-[#DCD8CF] text-base text-[#242925] placeholder:text-[#9AA09B] focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30 focus:border-[#3D6B4F]"
+                    data-testid="input-cabinet-phone"
+                  />
+                </div>
+
+                {error && (
+                  <div className="flex items-start gap-2.5 p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                {notFound && (
+                  <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm space-y-1.5">
+                    <p className="font-semibold">Активних бронювань за цим номером не знайдено</p>
+                    <p className="text-amber-800/90 leading-relaxed">
+                      Перевірте, чи правильно введено номер, або зв’яжіться з рецепцією за телефоном{" "}
+                      <a href="tel:+380971204050" className="underline font-medium">
+                        +38 097 120 40 50
+                      </a>.
+                    </p>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full h-13 py-3.5 rounded-full bg-[#3D6B4F] hover:bg-[#325941] text-white font-medium text-base flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                  data-testid="button-cabinet-lookup"
+                >
+                  {loading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" /> Шукаємо бронювання...
+                    </>
+                  ) : (
+                    "Відкрити кабінет"
+                  )}
+                </button>
+              </form>
+            </div>
+
+            <div className="bg-white/75 rounded-2xl p-4 border border-[#E7E4DC] text-xs text-[#5E6860] space-y-1.5">
+              <div className="flex items-center gap-2 text-[#242925] font-medium">
+                <MapPin className="w-3.5 h-3.5 text-[#3D6B4F]" />
+                с. Дзвінкове, вул. Березова, 4 · Київська обл.
+              </div>
+              <p>Заселення з 15:00 · Виїзд до 11:00 · Рецепція: +38 097 120 40 50</p>
+            </div>
+          </div>
+        )}
+
+        {/* ─── STEP 2: BOOKING CABINET ──────────────────────────────── */}
+        {view === "cabinet" && activeBooking && (
+          <div className="space-y-5">
+            {justSignedMsg && (
+              <div className="flex items-start gap-3 p-4 rounded-2xl bg-[#3D6B4F]/10 border border-[#3D6B4F]/25 text-[#254933] text-sm">
+                <CheckCircle2 className="w-5 h-5 text-[#3D6B4F] shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">{justSignedMsg}</p>
+                  <p className="text-xs text-[#3D6B4F] mt-0.5">Чекаємо на вас у DOGODA Resorts.</p>
+                </div>
+              </div>
+            )}
+
+            {bookings.length > 1 && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#5E6860]">
+                  Знайдено бронювань: {bookings.length}
+                </p>
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {bookings.map((b, idx) => (
+                    <button
+                      key={b.guestId}
+                      type="button"
+                      onClick={() => setActiveIndex(idx)}
+                      className={`shrink-0 px-4 py-2 rounded-full text-xs font-medium border transition-colors ${
+                        idx === activeIndex
+                          ? "bg-[#3D6B4F] text-white border-[#3D6B4F]"
+                          : "bg-white text-[#242925] border-[#E2DFD7]"
+                      }`}
+                    >
+                      {formatUaDate(b.arrivalDateTime)} · {b.categoryName}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Booking summary card */}
+            <div className="bg-white rounded-3xl p-6 shadow-sm border border-[#E7E4DC] space-y-5" data-testid="card-booking-summary">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#3D6B4F]/12 text-[#3D6B4F]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#3D6B4F]" />
+                    {activeBooking.statusLabel}
+                  </span>
+                  <h2 className="text-2xl font-serif text-[#242925] mt-2.5 leading-snug">
+                    {activeBooking.categoryName}
+                  </h2>
+                  <p className="text-sm text-[#5E6860] mt-0.5">{activeBooking.guestName}</p>
+                </div>
+                <div className="w-11 h-11 rounded-2xl bg-[#F3F1EB] text-[#3D6B4F] flex items-center justify-center shrink-0">
+                  <Home className="w-5 h-5" />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div className="p-3.5 rounded-2xl bg-[#F8F7F4] border border-[#ECE9E1]">
+                  <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-[#5E6860] font-semibold">
+                    <Calendar className="w-3.5 h-3.5 text-[#3D6B4F]" /> Заїзд
+                  </div>
+                  <p className="text-sm font-semibold text-[#242925] mt-1">
+                    {formatUaDate(activeBooking.arrivalDateTime)}
+                  </p>
+                  <p className="text-xs text-[#5E6860]">з 15:00</p>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-[#F8F7F4] border border-[#ECE9E1]">
+                  <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-[#5E6860] font-semibold">
+                    <Calendar className="w-3.5 h-3.5 text-[#3D6B4F]" /> Виїзд
+                  </div>
+                  <p className="text-sm font-semibold text-[#242925] mt-1">
+                    {formatUaDate(activeBooking.departureDateTime)}
+                  </p>
+                  <p className="text-xs text-[#5E6860]">до 11:00</p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-[#5E6860] pt-1 border-t border-[#EFECE5]">
+                <span className="inline-flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-[#3D6B4F]" />
+                  Дорослих: <strong className="text-[#242925]">{activeBooking.adults}</strong>
+                  {activeBooking.children > 0 && (
+                    <> · Дітей: <strong className="text-[#242925]">{activeBooking.children}</strong></>
+                  )}
+                </span>
+                {activeBooking.nightsCount > 0 && (
+                  <span>
+                    Ночей: <strong className="text-[#242925]">{activeBooking.nightsCount}</strong>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Registration Card CTA / Status */}
+            <div className="bg-white rounded-3xl p-6 shadow-sm border border-[#E7E4DC] space-y-4">
+              <div className="flex items-start gap-3.5">
+                <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                  activeBooking.registration
+                    ? "bg-[#3D6B4F]/12 text-[#3D6B4F]"
+                    : "bg-[#A37346]/12 text-[#A37346]"
+                }`}>
+                  {activeBooking.registration ? (
+                    <ShieldCheck className="w-5 h-5" />
+                  ) : (
+                    <FileText className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h3 className="text-base font-serif text-[#242925]">
+                    Реєстраційна картка гостя
+                  </h3>
+                  {activeBooking.registration ? (
+                    <p className="text-xs text-[#3D6B4F] mt-1 font-medium">
+                      Підписано{" "}
+                      {new Date(activeBooking.registration.signedAt).toLocaleString("uk-UA", {
+                        day: "numeric",
+                        month: "long",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </p>
+                  ) : (
+                    <p className="text-sm text-[#5E6860] mt-1 leading-relaxed">
+                      Заповніть дані гостя й підпишіть правила проживання заздалегідь — це прискорить заселення на місці.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={openRegistrationForm}
+                className={`w-full py-3.5 rounded-full font-medium text-sm transition-colors ${
+                  activeBooking.registration
+                    ? "bg-[#F3F1EB] text-[#242925] hover:bg-[#E9E6DC]"
+                    : "bg-[#3D6B4F] text-white hover:bg-[#325941]"
+                }`}
+                data-testid="button-open-registration"
+              >
+                {activeBooking.registration
+                  ? "Переглянути або оновити анкету"
+                  : "Заповнити реєстраційну картку"}
+              </button>
+            </div>
+
+            {/* Useful links for DOGODA */}
+            <div className="grid grid-cols-2 gap-3">
+              <a
+                href="/dogoda-guide/"
+                className="bg-white rounded-2xl p-4 border border-[#E7E4DC] flex flex-col gap-2 hover:border-[#3D6B4F]/40 transition-colors"
+              >
+                <Compass className="w-5 h-5 text-[#3D6B4F]" />
+                <span className="font-serif text-sm text-[#242925]">Гостьовий гід</span>
+                <span className="text-xs text-[#5E6860]">Мапа території та маршрути</span>
+              </a>
+              <a
+                href={`/qr-menu/${orgSlug}`}
+                className="bg-white rounded-2xl p-4 border border-[#E7E4DC] flex flex-col gap-2 hover:border-[#3D6B4F]/40 transition-colors"
+              >
+                <UtensilsCrossed className="w-5 h-5 text-[#A37346]" />
+                <span className="font-serif text-sm text-[#242925]">Меню ресторану</span>
+                <span className="text-xs text-[#5E6860]">Страви та напої комплексу</span>
+              </a>
+            </div>
+          </div>
+        )}
+
+        {/* ─── STEP 3: REGISTRATION CARD FORM ───────────────────────── */}
+        {view === "form" && activeBooking && (
+          <form onSubmit={handleSubmitRegistration} className="space-y-5">
+            <div className="bg-white rounded-3xl p-5 shadow-sm border border-[#E7E4DC] space-y-4">
+              <div className="pb-3 border-b border-[#EFECE5] text-xs text-[#5E6860] space-y-0.5">
+                <p className="font-semibold text-[#242925] text-sm">{activeBooking.categoryName}</p>
+                <p>
+                  {formatUaDate(activeBooking.arrivalDateTime)} (з 15:00) —{" "}
+                  {formatUaDate(activeBooking.departureDateTime)} (до 11:00)
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-[#5E6860] mb-1">Прізвище *</label>
+                  <input
+                    required
+                    value={lastName}
+                    onChange={(e) => setLastName(e.target.value)}
+                    placeholder="Кравченко"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F7F4] border border-[#DCD8CF] text-sm focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#5E6860] mb-1">Ім’я *</label>
+                    <input
+                      required
+                      value={firstName}
+                      onChange={(e) => setFirstName(e.target.value)}
+                      placeholder="Марина"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F7F4] border border-[#DCD8CF] text-sm focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#5E6860] mb-1">По батькові</label>
+                    <input
+                      value={middleName}
+                      onChange={(e) => setMiddleName(e.target.value)}
+                      placeholder="За бажанням"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F7F4] border border-[#DCD8CF] text-sm focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#5E6860] mb-1">Тип документа</label>
+                  <select
+                    value={documentType}
+                    onChange={(e) => setDocumentType(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F7F4] border border-[#DCD8CF] text-sm focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30"
+                  >
+                    {DOC_TYPES.map((d) => (
+                      <option key={d.value} value={d.value}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#5E6860] mb-1">Серія</label>
+                    <input
+                      value={documentSeries}
+                      onChange={(e) => setDocumentSeries(e.target.value)}
+                      placeholder="АА"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F7F4] border border-[#DCD8CF] text-sm focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-xs font-medium text-[#5E6860] mb-1">Номер паспорта / ID *</label>
+                    <input
+                      required
+                      value={documentNumber}
+                      onChange={(e) => setDocumentNumber(e.target.value)}
+                      placeholder="001234567"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F7F4] border border-[#DCD8CF] text-sm focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#5E6860] mb-1">Телефон *</label>
+                    <input
+                      type="tel"
+                      required
+                      value={regPhone}
+                      onChange={(e) => setRegPhone(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F7F4] border border-[#DCD8CF] text-sm focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#5E6860] mb-1">Дата народження</label>
+                    <input
+                      type="date"
+                      value={birthDay}
+                      onChange={(e) => setBirthDay(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F7F4] border border-[#DCD8CF] text-sm focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#5E6860] mb-1">Ел. пошта</label>
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@email.com"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F7F4] border border-[#DCD8CF] text-sm focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#5E6860] mb-1">Номер авто</label>
+                    <input
+                      value={carNumber}
+                      onChange={(e) => setCarNumber(e.target.value)}
+                      placeholder="АА 0000 АА"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F7F4] border border-[#DCD8CF] text-sm focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#5E6860] mb-1">Побажання до заїзду</label>
+                  <textarea
+                    rows={2}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Дитяче ліжечко, домашній улюбленець, орієнтовний час приїзду..."
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F7F4] border border-[#DCD8CF] text-sm resize-none focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* DOGODA Rules & Agreements */}
+            <div className="bg-white rounded-3xl p-5 shadow-sm border border-[#E7E4DC] space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-serif text-base text-[#242925]">Правила проживання DOGODA</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowFullRules((s) => !s)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#3D6B4F]"
+                >
+                  {showFullRules ? "Згорнути текст" : "Читати повністю"}
+                  {showFullRules ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+
+              {showFullRules && (
+                <div className="p-3.5 rounded-2xl bg-[#F8F7F4] border border-[#ECE9E1] text-xs text-[#4C544E] space-y-2.5 leading-relaxed max-h-64 overflow-y-auto">
+                  <p className="font-semibold text-[#242925]">Зобов’язуюсь:</p>
+                  <ul className="list-disc pl-4 space-y-1">
+                    <li>дотримуватись «культури тиші»: заборонено вмикати голосно музику та галасувати в котеджах, на терасах і на території у будь-який час доби;</li>
+                    <li>своєчасно (до 11:00 у останній день бронювання) звільнити котедж;</li>
+                    <li>не курити сигарети, електронні сигарети чи кальян у котеджі (штраф — 100% вартості однієї доби);</li>
+                    <li>використовувати повідець та за потреби намордник для великих/агресивних собак на території;</li>
+                    <li>спалювати в каміні лише підготовлені дрова, не торкатися гарячих поверхонь (до 300 °C), не залишати дітей і тварин без нагляду та не розміщувати предмети в радіусі 50 см;</li>
+                    <li>дбайливо ставитися до майна Комплексу, повідомляти про пошкодження та відшкодувати 100% вартості ремонту чи майна;</li>
+                    <li>дотримуватись інших Правил проживання на Dogoda.me.</li>
+                  </ul>
+                  <p className="font-semibold text-[#242925] pt-1">Погоджуюсь:</p>
+                  <ul className="list-disc pl-4 space-y-1">
+                    <li>Комплекс не несе відповідальності за речі, залишені без нагляду у котеджах, на території чи в авто;</li>
+                    <li>у разі дострокового виселення з причин, що не залежать від Комплексу, оплата за невикористані дні не повертається;</li>
+                    <li>приймаю послуги Комплексу згідно з Договором публічної оферти.</li>
+                  </ul>
+                </div>
+              )}
+
+              <div className="space-y-3 text-sm text-[#242925]">
+                <label className="flex items-start gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={agreedRules}
+                    onChange={(e) => setAgreedRules(e.target.checked)}
+                    className="mt-1 w-4 h-4 rounded accent-[#3D6B4F] shrink-0"
+                  />
+                  <span className="leading-snug">
+                    <strong>Зобов’язуюсь</strong> дотримуватись культури тиші, часу виїзду до 11:00, заборони куріння в котеджі (штраф 100% доби), правил безпеки каміну, вигулу тварин і дбайливого ставлення до майна Комплексу.
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={agreedTerms}
+                    onChange={(e) => setAgreedTerms(e.target.checked)}
+                    className="mt-1 w-4 h-4 rounded accent-[#3D6B4F] shrink-0"
+                  />
+                  <span className="leading-snug">
+                    <strong>Погоджуюсь</strong> з умовами збереження особистих речей, неповернення коштів при достроковому виїзді та умовами Договору публічної оферти Dogoda.me.
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={agreedSafety}
+                    onChange={(e) => setAgreedSafety(e.target.checked)}
+                    className="mt-1 w-4 h-4 rounded accent-[#3D6B4F] shrink-0"
+                  />
+                  <span className="leading-snug">
+                    <strong>Підтверджую</strong>, що ознайомився/ознайомилась із правилами пожежної безпеки, місцем первинних засобів пожежогасіння та діями під час сигналу «повітряна тривога».
+                  </span>
+                </label>
+              </div>
+
+              <div className="pt-2 border-t border-[#EFECE5]">
+                <SignaturePad onChange={setSignatureDataUrl} />
+              </div>
+            </div>
+
+            {formError && (
+              <div className="flex items-start gap-2.5 p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{formError}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-4 rounded-full bg-[#3D6B4F] hover:bg-[#325941] text-white font-medium text-base flex items-center justify-center gap-2 transition-colors disabled:opacity-50 shadow-sm"
+              data-testid="button-submit-registration"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin" /> Зберігаємо анкету...
+                </>
+              ) : (
+                "Підписати та надіслати анкету"
+              )}
+            </button>
+          </form>
+        )}
+      </main>
+    </div>
+  );
+}

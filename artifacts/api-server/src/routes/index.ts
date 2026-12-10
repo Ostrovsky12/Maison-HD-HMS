@@ -89,6 +89,7 @@ import fbAccessRouter from "./fb-access.js";
 import fbAppsRouter from "./fb-apps.js";
 import fbConfigRouter from "./fb-config.js";
 import prroRouter from "./prro.js";
+import servioCabinetRouter from "./servio-cabinet.js";
 
 const router: IRouter = Router();
 
@@ -134,6 +135,7 @@ router.use("/fb/import/poster", fbImportPosterRouter);
 router.use("/hq", hqRouter);
 router.use("/automation", automationRouter);
 router.use("/public", publicBookingRouter);
+router.use("/public/servio-cabinet", servioCabinetRouter);
 router.use("/booking-engine", bookingEngineRouter);
 router.use("/public/booking-engine", publicEngineRouter);
 router.use("/rentals", rentalsRouter);
