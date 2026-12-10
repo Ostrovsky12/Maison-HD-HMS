@@ -24,6 +24,7 @@
 - [Full Poster replacement](poster-replacement-goal.md) — користувач обрав повну заміну Poster власними касою, складом, друком і ПРРО Maison HD.
 - [Servio booking module](servio-booking-module.md) — reuse online booking with Servio rather than require PMS migration; API licensing costs remain unconfirmed.
 - [Servio overbooking boundary](servio-overbooking-boundary.md) — shared durable admission prevents local double sales; provider lag and external channels require conservative reconciliation.
+- [Servio External Service static proxy](servio-external-proxy.md) — route Servio calls via `servio-proxy.maison-hd.com` (`77.83.101.30`) with `X-Servio-Proxy-Token`; Servio normalizes phone lookup formats.
 - [Незавершені бронювання](booking-draft-recovery.md) — користувач обрав автозбереження контактів з видимим попередженням для ручного опрацювання.
 - [Verification resource budget](workspace-verification-budget.md) — keep wide checks serial and bounded to avoid restarting the shared workspace.
 - [GitHub updates](github-updates.md) — користувач вимагає фіксувати оновлення проєкту в GitHub; native Git може працювати навіть без доступу через конектор.
