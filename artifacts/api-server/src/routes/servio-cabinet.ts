@@ -1,15 +1,17 @@
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Response } from "express";
 import crypto from "node:crypto";
 import rateLimit from "express-rate-limit";
 import { db, pool, organizationsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import {
-  normalizePhoneDigits,
+  canonicalPhone,
   searchServioBookingsByPhone,
   syncGuestRegistrationToServio,
   syncOnlineCheckOutToServio,
   type AdditionalGuestInput,
 } from "../lib/servio-external.js";
+import { cabinetSecret, consumeOtpChallenge, createOtpChallenge } from "../lib/servio-cabinet-otp.js";
+import { getSmsConfig, sendSms } from "../lib/notify.js";
 
 const router: IRouter = Router();
 
@@ -29,11 +31,9 @@ const submitLimiter = rateLimit({
   message: { error: "Забагато спроб збереження анкети. Спробуйте пізніше." },
 });
 
-function getSigningSecret(): string {
-  return process.env.SESSION_SECRET || "maison-hd-servio-cabinet-fallback";
-}
-
 interface CabinetSessionPayload {
+  /** 2 = issued only after SMS verification; older phone-only tokens are rejected. */
+  v: 2;
   orgSlug: string;
   phoneDigits: string;
   guestIds: number[];
@@ -43,7 +43,7 @@ interface CabinetSessionPayload {
 function signCabinetSession(payload: CabinetSessionPayload): string {
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = crypto
-    .createHmac("sha256", getSigningSecret())
+    .createHmac("sha256", cabinetSecret())
     .update(encoded)
     .digest("base64url");
   return `${encoded}.${sig}`;
@@ -55,7 +55,7 @@ function verifyCabinetSession(token: string, expectedOrgSlug: string): CabinetSe
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
   const expectedSig = crypto
-    .createHmac("sha256", getSigningSecret())
+    .createHmac("sha256", cabinetSecret())
     .update(encoded)
     .digest("base64url");
   const sigBuf = Buffer.from(sig);
@@ -65,7 +65,7 @@ function verifyCabinetSession(token: string, expectedOrgSlug: string): CabinetSe
   }
   try {
     const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as CabinetSessionPayload;
-    if (!parsed || parsed.orgSlug !== expectedOrgSlug) return null;
+    if (!parsed || parsed.v !== 2 || parsed.orgSlug !== expectedOrgSlug) return null;
     if (typeof parsed.exp !== "number" || Date.now() > parsed.exp) return null;
     if (!Array.isArray(parsed.guestIds) || typeof parsed.phoneDigits !== "string") return null;
     return parsed;
@@ -118,27 +118,80 @@ async function ensureRegistrationTable(): Promise<void> {
   tableEnsured = true;
 }
 
-// POST /api/public/servio-cabinet/:orgSlug/lookup
+// The Servio connection belongs to one property; never expose it under another tenant's address.
+const CABINET_ORG_SLUG = (process.env.SERVIO_CABINET_ORG_SLUG || "dogoda").trim().toLowerCase();
+
+async function findCabinetOrg(orgSlug: string) {
+  if (orgSlug !== CABINET_ORG_SLUG) return null;
+  const orgs = await db
+    .select({ id: organizationsTable.id, name: organizationsTable.name, slug: organizationsTable.slug })
+    .from(organizationsTable)
+    .where(eq(organizationsTable.slug, orgSlug));
+  return orgs[0] ?? null;
+}
+
+function sendLookupError(res: Response, err: any) {
+  const code = String(err?.message || "");
+  if (code === "invalid_phone") {
+    return res.status(400).json({ error: "Введіть коректний номер телефону." });
+  }
+  if (code === "servio_proxy_not_configured" || code === "servio_password_not_configured") {
+    return res.status(503).json({ error: "Підключення до системи бронювань тимчасово недоступне." });
+  }
+  console.error("[servio-cabinet lookup]", code);
+  return res.status(502).json({ error: "Не вдалося перевірити бронювання. Спробуйте ще раз або зверніться до адміністратора." });
+}
+
+// POST /api/public/servio-cabinet/:orgSlug/lookup — sends an SMS code, returns no booking data
 router.post("/:orgSlug/lookup", lookupLimiter, async (req, res) => {
   try {
     const orgSlug = String(req.params.orgSlug || "").trim().toLowerCase();
-    const rawPhone = String(req.body?.phone || "").trim();
-    const phoneDigits = normalizePhoneDigits(rawPhone);
+    const phoneDigits = canonicalPhone(String(req.body?.phone || ""));
+    if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+      return res.status(400).json({ error: "Введіть коректний номер телефону з кодом країни." });
+    }
+    const org = await findCabinetOrg(orgSlug);
+    if (!org) return res.status(404).json({ error: "Готель не знайдено." });
 
-    if (phoneDigits.length < 9 || phoneDigits.length > 15) {
-      return res.status(400).json({ error: "Введіть коректний номер телефону (мінімум 9 цифр)." });
+    const sms = await getSmsConfig(org.id);
+    if (!sms?.enabled || !sms.apiKey || !sms.apiUrl) {
+      return res.status(503).json({ error: "Вхід за SMS тимчасово недоступний. Зверніться на рецепцію." });
     }
 
-    const orgs = await db
-      .select({ id: organizationsTable.id, name: organizationsTable.name, slug: organizationsTable.slug })
-      .from(organizationsTable)
-      .where(eq(organizationsTable.slug, orgSlug));
+    const bookings = await searchServioBookingsByPhone(phoneDigits);
+    const challenge = await createOtpChallenge(orgSlug, phoneDigits);
+    if (!challenge) {
+      return res.status(429).json({ error: "Код уже надсилали. Зачекайте хвилину або зверніться на рецепцію." });
+    }
+    // Same answer with or without a booking; SMS goes out only when there is one.
+    if (bookings.length > 0) {
+      void sendSms(org.id, phoneDigits, `DOGODA: код входу ${challenge.code}. Діє 10 хвилин. Нікому його не повідомляйте.`)
+        .then((r) => {
+          if (!r.ok) console.error("[servio-cabinet sms] delivery failed");
+        });
+    }
+    return res.json({ challengeId: challenge.challengeId });
+  } catch (err: any) {
+    return sendLookupError(res, err);
+  }
+});
 
-    if (!orgs.length) {
-      return res.status(404).json({ error: "Готель не знайдено." });
+// POST /api/public/servio-cabinet/:orgSlug/verify — returns bookings after the SMS code
+router.post("/:orgSlug/verify", submitLimiter, async (req, res) => {
+  try {
+    const orgSlug = String(req.params.orgSlug || "").trim().toLowerCase();
+    const challengeId = String(req.body?.challengeId || "").slice(0, 64);
+    const code = String(req.body?.code || "").trim();
+    const org = await findCabinetOrg(orgSlug);
+    if (!org) return res.status(404).json({ error: "Готель не знайдено." });
+
+    const phoneDigits =
+      challengeId && /^\d{6}$/.test(code) ? await consumeOtpChallenge(orgSlug, challengeId, code) : null;
+    if (!phoneDigits) {
+      return res.status(401).json({ error: "Невірний або прострочений код. Запросіть новий." });
     }
 
-    const bookings = await searchServioBookingsByPhone(rawPhone);
+    const bookings = await searchServioBookingsByPhone(phoneDigits);
 
     await ensureRegistrationTable();
     const guestIds = bookings.map((b) => b.guestId);
@@ -205,6 +258,7 @@ router.post("/:orgSlug/lookup", lookupLimiter, async (req, res) => {
     const sessionToken =
       guestIds.length > 0
         ? signCabinetSession({
+            v: 2,
             orgSlug,
             phoneDigits,
             guestIds,
@@ -213,7 +267,7 @@ router.post("/:orgSlug/lookup", lookupLimiter, async (req, res) => {
         : null;
 
     return res.json({
-      org: orgs[0],
+      org,
       sessionToken,
       bookings: bookings.map((b) => ({
         ...b,
@@ -221,15 +275,7 @@ router.post("/:orgSlug/lookup", lookupLimiter, async (req, res) => {
       })),
     });
   } catch (err: any) {
-    const code = String(err?.message || "");
-    if (code === "invalid_phone") {
-      return res.status(400).json({ error: "Введіть коректний номер телефону." });
-    }
-    if (code === "servio_proxy_not_configured" || code === "servio_password_not_configured") {
-      return res.status(503).json({ error: "Підключення до системи бронювань тимчасово недоступне." });
-    }
-    console.error("[servio-cabinet lookup]", code);
-    return res.status(502).json({ error: "Не вдалося перевірити бронювання. Спробуйте ще раз або зверніться до адміністратора." });
+    return sendLookupError(res, err);
   }
 });
 

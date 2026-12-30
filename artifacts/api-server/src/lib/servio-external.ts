@@ -73,11 +73,21 @@ export function normalizePhoneDigits(raw: string): string {
   return String(raw || "").replace(/\D/g, "");
 }
 
+/**
+ * Full international digits. Ukrainian local forms are expanded to 380XXXXXXXXX;
+ * other numbers keep their country code, so numbers that only share a suffix differ.
+ */
+export function canonicalPhone(raw: string): string {
+  const digits = normalizePhoneDigits(raw).replace(/^00/, "");
+  if (digits.length === 9) return `380${digits}`;
+  if (digits.length === 10 && digits.startsWith("0")) return `38${digits}`;
+  if (digits.length === 11 && digits.startsWith("80")) return `3${digits}`;
+  return digits;
+}
+
 export function phonesMatch(a: string, b: string): boolean {
-  const da = normalizePhoneDigits(a);
-  const db = normalizePhoneDigits(b);
-  if (da.length < 9 || db.length < 9) return false;
-  return da.slice(-9) === db.slice(-9);
+  const da = canonicalPhone(a);
+  return da.length >= 10 && da === canonicalPhone(b);
 }
 
 export function getServioExternalConfig(): ServioExternalConfig {

@@ -237,6 +237,8 @@ export default function ServioGuestCabinetPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notFound, setNotFound] = useState(false);
+  const [challengeId, setChallengeId] = useState("");
+  const [smsCode, setSmsCode] = useState("");
 
   const [orgName, setOrgName] = useState("Dogoda Resorts");
   const [sessionToken, setSessionToken] = useState<string | null>(null);
@@ -397,15 +399,40 @@ export default function ServioGuestCabinetPage() {
       const data = await res.json();
       if (!res.ok) {
         setError(data?.error || "Не вдалося перевірити бронювання.");
-        setLoading(false);
+        return;
+      }
+      setChallengeId(data.challengeId);
+      setSmsCode("");
+    } catch {
+      setError("Помилка з’єднання із сервером. Спробуйте ще раз.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setNotFound(false);
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/${encodeURIComponent(orgSlug)}/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ challengeId, code: smsCode }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data?.error || "Не вдалося перевірити код.");
         return;
       }
 
       if (data?.org?.name) setOrgName(data.org.name);
       const list: CabinetBooking[] = Array.isArray(data?.bookings) ? data.bookings : [];
+      setChallengeId("");
+      setSmsCode("");
       if (list.length === 0) {
         setNotFound(true);
-        setLoading(false);
         return;
       }
 
@@ -605,6 +632,8 @@ export default function ServioGuestCabinetPage() {
     setJustSignedMsg("");
     setError("");
     setNotFound(false);
+    setChallengeId("");
+    setSmsCode("");
     setView("lookup");
   };
 
@@ -666,7 +695,7 @@ export default function ServioGuestCabinetPage() {
                 </p>
               </div>
 
-              <form onSubmit={handleLookup} className="space-y-4">
+              <form onSubmit={challengeId ? handleVerify : handleLookup} className="space-y-4">
                 <div>
                   <label className="block text-xs font-semibold uppercase tracking-wider text-[#5E6860] mb-2">
                     Номер телефону
@@ -676,12 +705,45 @@ export default function ServioGuestCabinetPage() {
                     inputMode="tel"
                     autoComplete="tel"
                     value={phoneInput}
-                    onChange={(e) => setPhoneInput(e.target.value)}
+                    onChange={(e) => {
+                      setPhoneInput(e.target.value);
+                      setChallengeId("");
+                      setNotFound(false);
+                    }}
                     placeholder="+380 97 000 00 00"
                     className="w-full h-13 px-4 py-3.5 rounded-2xl bg-[#F8F7F4] border border-[#DCD8CF] text-base text-[#242925] placeholder:text-[#9AA09B] focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30 focus:border-[#3D6B4F]"
                     data-testid="input-cabinet-phone"
                   />
                 </div>
+
+                {challengeId && (
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-[#5E6860] mb-2">
+                      Код із SMS
+                    </label>
+                    <input
+                      autoFocus
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      value={smsCode}
+                      onChange={(e) => setSmsCode(e.target.value.replace(/\D/g, ""))}
+                      placeholder="6 цифр"
+                      className="w-full px-4 py-3.5 rounded-2xl bg-[#F8F7F4] border border-[#DCD8CF] text-center text-xl tracking-[0.4em] focus:outline-none focus:ring-2 focus:ring-[#3D6B4F]/30 focus:border-[#3D6B4F]"
+                      data-testid="input-cabinet-code"
+                    />
+                    <p className="text-xs text-[#5E6860] mt-2 leading-relaxed">
+                      Якщо на цей номер є бронювання, ми надіслали код. Він діє 10 хвилин. Немає SMS? Зверніться на рецепцію.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => { setChallengeId(""); setSmsCode(""); setError(""); }}
+                      className="text-xs font-medium text-[#3D6B4F] underline mt-2"
+                    >
+                      Надіслати код ще раз
+                    </button>
+                  </div>
+                )}
 
                 {error && (
                   <div className="flex items-start gap-2.5 p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm">
@@ -704,16 +766,16 @@ export default function ServioGuestCabinetPage() {
 
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={loading || (!!challengeId && smsCode.length !== 6)}
                   className="w-full h-13 py-3.5 rounded-full bg-[#3D6B4F] hover:bg-[#325941] text-white font-medium text-base flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
                   data-testid="button-cabinet-lookup"
                 >
                   {loading ? (
                     <>
-                      <Loader2 className="w-4 h-4 animate-spin" /> Шукаємо бронювання...
+                      <Loader2 className="w-4 h-4 animate-spin" /> Зачекайте...
                     </>
                   ) : (
-                    "Відкрити кабінет"
+                    challengeId ? "Відкрити кабінет" : "Отримати код"
                   )}
                 </button>
               </form>
