@@ -127,3 +127,17 @@ mtime_ms = 1796328207009
 storage_uri = "gcs://replit-rams-assets-kirk/rams/assets/repl:b611ff1f-342c-4c82-a9e7-87ef30a9353c/63a8cd3f-c63e-4cf8-8704-e2e76e0d5103/aff57f69-d1bf-4c40-9e72-3efb6898ab72"
 storage_version_token = "1796328217322181"
 content_type = "image/png"
+
+[[outputs]]
+id = "krYWTh-DqHlr4uRcxaKux"
+uri = "file://docs/maison-hd-product-blueprint.md"
+type = "text"
+title = "Maison HD: структура та логіка продукту"
+description = "HMS, F&B і спільна SaaS-платформа: модулі, процеси, ролі, пакети, фази"
+logical_id = "bf1749d8-090c-4d5a-9400-81f5b6fbd2e5"
+content_hash = "sha256:c5822e18c81bc694340a190c84846bf97d9f742b1c92c7b842ce0602568a6cf6"
+size = 13433
+mtime_ms = 1798667322418
+storage_uri = "gcs://replit-rams-assets-kirk/rams/assets/repl:b611ff1f-342c-4c82-a9e7-87ef30a9353c/bf1749d8-090c-4d5a-9400-81f5b6fbd2e5/12f34e25-a514-48d9-bfe6-ed9cd5f6f9ee"
+storage_version_token = "1798667326549610"
+content_type = "text/markdown"
