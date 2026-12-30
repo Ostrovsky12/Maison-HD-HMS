@@ -8,14 +8,23 @@ import { ConfirmGuestOrderItemsBody } from "@workspace/api-zod";
 import { allocatePositiveFiscalItems, orchestrateFiscalization, isSubmissionEligible } from "../services/prro-orchestrator.js";
 import { submitDocument } from "./prro.js";
 import { isPosterManagedOrder } from "../lib/poster-order-bridge.js";
+import { mergeOrders, refundOrder, SettlementError, settleOrder, splitOrder } from "../lib/fb-settlement.js";
 
 const router = Router();
 const getOrg = (req: any): number => req.user?.organizationId;
 
+function sendSettlementError(res: any, error: unknown, fallback: string) {
+  if (error instanceof SettlementError) return res.status(error.status).json({ error: error.message });
+  console.error("[fb settlement]", error instanceof Error ? error.message : "unknown");
+  return res.status(500).json({ error: fallback });
+}
+
 // Phase-one bridge owns open orders only. Never independently pay/fiscalize,
 // split, merge or close a managed bill while its Poster account remains open.
 router.use("/orders/:id", requireAuth, async (req: any, res, next) => {
-  if (req.method === "POST" && /^\/(pay|return)\/?$/.test(req.path)
+  const takesMoney = (req.method === "POST" && /^\/(pay|return)\/?$/.test(req.path))
+    || (req.method === "PATCH" && (req.body?.status === "billed" || req.body?.paidAmount !== undefined));
+  if (takesMoney
     && !["owner", "admin", "super_admin", "manager", "cashier"].includes(req.user?.role)) {
     return res.status(403).json({ error: "Оплата та повернення доступні тільки на касі касиру або керівнику." });
   }
@@ -796,9 +805,11 @@ router.patch("/orders/:id", requireAuth, async (req: any, res) => {
     const { rows: [order] } = await db_.query(
       `UPDATE fb_orders SET ${setClauses.join(", ")}
        WHERE id = $${idx++} AND organization_id = $${idx++}
+         ${status || paidAmount !== undefined ? "AND status NOT IN ('billed','cancelled')" : ""}
        RETURNING id, table_id, status, closed_at, total_amount, paid_amount, order_type, guest_name`,
       vals
     );
+    if (!order) return res.status(409).json({ error: "Рахунок уже закрито або не знайдено." });
 
     if (status && ["billed", "cancelled"].includes(status) && order?.table_id) {
       await db_.query(
@@ -1346,32 +1357,8 @@ router.post("/orders/:id/print-receipt", requireAuth, async (req: any, res) => {
 
 router.post("/orders/:id/return", requireAuth, async (req: any, res) => {
   try {
-    const orgId = getOrg(req);
-    const orderId = parseInt(req.params.id);
-    const { reason } = req.body;
-    const db_ = (db as any).$client;
-    const orig = await db_.query(
-      `SELECT * FROM fb_orders WHERE id=$1 AND organization_id=$2 AND status='billed'`, [orderId, orgId]
-    );
-    if (!orig.rows.length) { res.status(404).json({ error: "Замовлення не знайдено або не закрите" }); return; }
-    const order = orig.rows[0];
-    const returnNum = `RET-${order.receipt_number || orderId}`;
-    const retR = await db_.query(
-      `INSERT INTO fb_orders
-         (organization_id, order_type, guest_name, status, total_amount, paid_amount,
-          payment_method, receipt_number, notes, closed_at, opened_at)
-       VALUES ($1,'dine_in',$2,'cancelled',
-               (SELECT total_amount FROM fb_orders WHERE id=$3) * -1,
-               (SELECT paid_amount  FROM fb_orders WHERE id=$3) * -1,
-               $4,$5,$6,NOW(),NOW()) RETURNING id, receipt_number`,
-      [orgId, order.guest_name, orderId, order.payment_method, returnNum,
-       `ПОВЕРНЕННЯ. Причина: ${reason || "не вказана"}. Оригінал: ${order.receipt_number || orderId}`]
-    );
-    await db_.query(
-      `UPDATE fb_orders SET notes=CONCAT(COALESCE(notes,''), ' [ПОВЕРНЕНО]'), updated_at=NOW() WHERE id=$1 AND organization_id=$2`, [orderId, orgId]
-    );
-    res.json({ returnOrder: retR.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    res.json(await refundOrder(getOrg(req), parseInt(req.params.id), String(req.body?.reason || "")));
+  } catch (e: any) { sendSettlementError(res, e, "Не вдалося оформити повернення."); }
 });
 
 // ── PAY ORDER ────────────────────────────────────────────────────────────────
@@ -1379,107 +1366,16 @@ router.post("/orders/:id/pay", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const orderId = parseInt(req.params.id);
-    const {
-      paymentMethod = "cash", paidAmount, discountAmount = 0, notes,
-      tipAmount = 0, tipPct = 0, legalEntityId, discountLabel,
-      payments, // [{method, amount}] for mixed payment
-    } = req.body;
-
-    // Mixed payment resolution
-    const isMixed = Array.isArray(payments) && payments.length > 1;
-    const effectiveMethod = isMixed ? "mixed" : (payments?.[0]?.method || paymentMethod);
-    const effectivePaidAmount = isMixed
-      ? payments.reduce((s: number, p: any) => s + Number(p.amount), 0)
-      : (paidAmount ?? undefined);
+    const { legalEntityId } = req.body || {};
     const db_ = (db as any).$client;
 
-    // Get order
-    const orderRow = await db_.query(
-      `SELECT * FROM fb_orders WHERE id = $1 AND organization_id = $2`, [orderId, orgId]
-    );
-    if (!orderRow.rows.length) { res.status(404).json({ error: "Order not found" }); return; }
-    const order = orderRow.rows[0];
-
-    if (order.status === "billed" || order.status === "cancelled") {
-      res.status(400).json({ error: "Order already closed" }); return;
-    }
-
-    const baseAmount  = Number(order.total_amount) - Number(discountAmount);
-    const tip         = Number(tipAmount) || 0;
-    const finalAmount = baseAmount + tip;
-    const resolvedPaidAmount = effectivePaidAmount ?? finalAmount;
-
-    // Generate receipt number
-    const cnt = await db_.query(
-      `SELECT COUNT(*)::int AS cnt FROM fb_orders WHERE organization_id = $1 AND receipt_number IS NOT NULL`, [orgId]
-    );
-    const receiptNum = `R-${orgId}-${String((cnt.rows[0]?.cnt || 0) + 1).padStart(5, "0")}`;
-
-    // Calculate excise total from alcohol items
-    const exciseItemsRow = await db_.query(
-      `SELECT oi.quantity,
-              CASE WHEN fi.is_alcohol AND fi.volume_l IS NOT NULL AND er.rate_per_liter IS NOT NULL
-                   THEN ROUND(fi.volume_l * er.rate_per_liter, 4)
-                   ELSE 0 END AS excise_per_unit
-       FROM fb_order_items oi
-       LEFT JOIN fb_items fi ON fi.id = oi.item_id
-       LEFT JOIN fb_excise_rates er ON er.group_key = fi.excise_group
-       WHERE oi.order_id = $1`, [orderId]
-    );
-    const exciseTotal = exciseItemsRow.rows.reduce((sum: number, row: any) => {
-      return sum + (parseFloat(row.excise_per_unit) || 0) * (parseInt(row.quantity) || 1);
-    }, 0);
-
-    // Update order (includes tip + legal entity + excise_total + mixed payment)
-    const r = await db_.query(
-      `UPDATE fb_orders SET
-         status = 'billed', paid_amount = $1, payment_method = $2,
-         discount_amount = $3, receipt_number = $4, closed_at = NOW(),
-         tip_amount = $5, tip_pct = $6,
-         legal_entity_id = COALESCE($7, legal_entity_id),
-         notes = COALESCE($8, notes),
-         discount_label = COALESCE($11, discount_label),
-         excise_total = $12,
-         payment_details = COALESCE($13::jsonb, payment_details),
-         updated_at = NOW()
-       WHERE id = $9 AND organization_id = $10 RETURNING *`,
-      [resolvedPaidAmount, effectiveMethod, discountAmount, receiptNum,
-       tip, tipPct || 0, legalEntityId || null, notes || null, orderId, orgId,
-       discountLabel || null, Math.round(exciseTotal * 100) / 100,
-       isMixed ? JSON.stringify(payments) : null]
-    );
-
-    // Free the table
-    if (order.table_id) {
-      await db_.query(
-        `UPDATE restaurant_tables SET status = 'free', current_order_id = NULL, updated_at = NOW()
-         WHERE id = $1 AND organization_id = $2`, [order.table_id, orgId]
-      );
-    }
-
-    // Update cashbox session — only cash portions count
-    // Filter by legal_entity_id so cash goes to the right session (ТОВ / ФОП)
-    const cashboxEntityId = legalEntityId || null;
-    if (isMixed) {
-      const cashEntry = payments.find((p: any) => p.method === "cash");
-      if (cashEntry) {
-        await db_.query(
-          `UPDATE cashbox_sessions SET cash_in = cash_in + $1, expected_balance = expected_balance + $1
-           WHERE organization_id = $2 AND status = 'open'
-             AND legal_entity_id IS NOT DISTINCT FROM $3`,
-          [Number(cashEntry.amount), orgId, cashboxEntityId]
-        );
-      }
-    } else if (effectiveMethod === "cash") {
-      await db_.query(
-        `UPDATE cashbox_sessions SET cash_in = cash_in + $1, expected_balance = expected_balance + $1
-         WHERE organization_id = $2 AND status = 'open'
-           AND legal_entity_id IS NOT DISTINCT FROM $3`,
-        [resolvedPaidAmount, orgId, cashboxEntityId]
-      );
-    }
-
-    const updatedOrder = r.rows[0];
+    // Bill, table and cash drawer change together, once.
+    const settled = await settleOrder(orgId, orderId, req.body || {});
+    const updatedOrder = settled.order;
+    const receiptNum = settled.receiptNumber;
+    const finalAmount = settled.payment.due / 100;
+    const tip = settled.payment.tip / 100;
+    const effectiveMethod = settled.payment.method;
 
     // ── Shared PRRO orchestration (one document per seller) ─────────────────
     let fiscalResult: any = null;
@@ -1783,67 +1679,31 @@ router.post("/orders/:id/pay", requireAuth, async (req: any, res) => {
       tipAmount:     tip,
       fiscal:        fiscalResult,
       stockDeduction: stockDeductionLog,
-      change: effectiveMethod === "cash" && !isMixed
-        ? Math.max(0, resolvedPaidAmount - finalAmount)
-        : 0,
+      change: settled.payment.change / 100,
     });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { sendSettlementError(res, e, "Не вдалося провести оплату. Перевірте стан рахунку перед повтором."); }
 });
 
 // ── SPLIT ORDER ───────────────────────────────────────────────────────────────
 router.post("/orders/:id/split", requireAuth, async (req: any, res) => {
   try {
-    const orgId   = getOrg(req);
+    const orgId = getOrg(req);
     const orderId = parseInt(req.params.id);
-    const { itemIds } = req.body; // fb_order_items.id[] to move to new bill
+    const { itemIds } = req.body;
     if (!Array.isArray(itemIds) || !itemIds.length) {
       res.status(400).json({ error: "itemIds required" }); return;
     }
+    const { newOrderId } = await splitOrder(orgId, orderId, itemIds);
     const db_ = (db as any).$client;
-
-    // Validate order belongs to org
-    const origRow = await db_.query(
-      `SELECT * FROM fb_orders WHERE id = $1 AND organization_id = $2`, [orderId, orgId]
-    );
-    if (!origRow.rows.length) { res.status(404).json({ error: "Order not found" }); return; }
-    const orig = origRow.rows[0];
-
-    // Create new order (Bill 2) — no table assignment, same metadata
-    const newOrderRow = await db_.query(
-      `INSERT INTO fb_orders (organization_id, order_type, guest_name, guest_count, status, notes, parent_order_id)
-       VALUES ($1, $2, $3, $4, 'open', $5, $6) RETURNING *`,
-      [orgId, orig.order_type, orig.guest_name, orig.guest_count, orig.notes, orderId]
-    );
-    const newOrderId = newOrderRow.rows[0].id;
-
-    // Move selected items to new order
-    await db_.query(
-      `UPDATE fb_order_items SET order_id = $1
-       WHERE id = ANY($2::int[]) AND order_id = $3 AND organization_id = $4`,
-      [newOrderId, itemIds, orderId, orgId]
-    );
-
-    // Recalculate totals for both orders
-    await db_.query(
-      `UPDATE fb_orders
-       SET total_amount = (
-         SELECT COALESCE(SUM(total_price), 0)
-         FROM fb_order_items WHERE order_id = fb_orders.id
-       ), updated_at = NOW()
-       WHERE id = ANY($1::int[])`,
-      [[orderId, newOrderId]]
-    );
-
-    // Return both order summaries
     const fetchOrder = (id: number) => db_.query(
       `SELECT o.*, json_agg(row_to_json(oi)) FILTER (WHERE oi.id IS NOT NULL) AS items
        FROM fb_orders o
        LEFT JOIN fb_order_items oi ON oi.order_id = o.id
-       WHERE o.id = $1 GROUP BY o.id`, [id]
+       WHERE o.id = $1 AND o.organization_id = $2 GROUP BY o.id`, [id, orgId]
     );
     const [r1, r2] = await Promise.all([fetchOrder(orderId), fetchOrder(newOrderId)]);
     res.json({ order1: r1.rows[0], order2: r2.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { sendSettlementError(res, e, "Не вдалося поділити рахунок."); }
 });
 
 // ── MERGE ORDERS ──────────────────────────────────────────────────────────────
@@ -1854,39 +1714,8 @@ router.post("/orders/:id/merge", requireAuth, async (req: any, res) => {
     const { sourceOrderId } = req.body;
     if (!sourceOrderId) { res.status(400).json({ error: "sourceOrderId required" }); return; }
     const srcId = parseInt(sourceOrderId);
-    if (srcId === targetOrderId) { res.status(400).json({ error: "Cannot merge order with itself" }); return; }
+    await mergeOrders(orgId, targetOrderId, srcId);
     const db_ = (db as any).$client;
-
-    // Validate both orders belong to org
-    const [targetRow, sourceRow] = await Promise.all([
-      db_.query(`SELECT * FROM fb_orders WHERE id = $1 AND organization_id = $2`, [targetOrderId, orgId]),
-      db_.query(`SELECT * FROM fb_orders WHERE id = $1 AND organization_id = $2`, [srcId, orgId]),
-    ]);
-    if (!targetRow.rows.length) { res.status(404).json({ error: "Target order not found" }); return; }
-    if (!sourceRow.rows.length) { res.status(404).json({ error: "Source order not found" }); return; }
-    if (sourceRow.rows[0].status === "billed") { res.status(400).json({ error: "Cannot merge a paid order" }); return; }
-
-    // Move all active items from source to target
-    await db_.query(
-      `UPDATE fb_order_items SET order_id = $1
-       WHERE order_id = $2 AND organization_id = $3 AND status != 'cancelled'`,
-      [targetOrderId, srcId, orgId]
-    );
-
-    // Cancel source order — org-scoped
-    await db_.query(
-      `UPDATE fb_orders SET status = 'cancelled', updated_at = NOW() WHERE id = $1 AND organization_id = $2`,
-      [srcId, orgId]
-    );
-
-    // Recalculate target total — org-scoped
-    await db_.query(
-      `UPDATE fb_orders
-       SET total_amount = (SELECT COALESCE(SUM(total_price),0) FROM fb_order_items WHERE order_id = $1 AND status != 'cancelled'),
-           updated_at = NOW()
-       WHERE id = $1 AND organization_id = $2`,
-      [targetOrderId, orgId]
-    );
 
     // Return updated target order with items
     const { rows } = await db_.query(
@@ -1898,7 +1727,7 @@ router.post("/orders/:id/merge", requireAuth, async (req: any, res) => {
        WHERE o.id = $1 GROUP BY o.id, ft.number`, [targetOrderId]
     );
     res.json({ order: rows[0], mergedFromOrderId: srcId });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { sendSettlementError(res, e, "Не вдалося об’єднати рахунки."); }
 });
 
 // ══════════════════════════════════════════════════════════════════════════════

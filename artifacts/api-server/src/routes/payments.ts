@@ -1,3 +1,4 @@
+import { recordBookingPayment, SettlementError } from "../lib/fb-settlement.js";
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { paymentsTable, bookingsTable, unitsTable, propertiesTable } from "@workspace/db/schema";
@@ -105,28 +106,15 @@ router.post("/", requireAuth, async (req, res) => {
     return;
   }
 
-  const [payment] = await db.insert(paymentsTable).values({
-    bookingId,
-    amount: String(numAmount),
-    method: method || "cash",
-    status: "completed",
-    notes,
-  }).returning();
-
-  const booking = verifiedBooking;
-  if (booking) {
-    const newPaidAmount = Number(booking.paidAmount) + numAmount;
-    const totalAmount = Number(booking.totalAmount);
-    let paymentStatus: "unpaid" | "partial" | "paid" = "unpaid";
-    if (newPaidAmount >= totalAmount) paymentStatus = "paid";
-    else if (newPaidAmount > 0) paymentStatus = "partial";
-
-    await db.update(bookingsTable).set({
-      paidAmount: String(newPaidAmount),
-      paymentStatus,
-      updatedAt: new Date(),
-    }).where(eq(bookingsTable.id, bookingId));
+  let payment;
+  try {
+    payment = await recordBookingPayment(Number(bookingId), numAmount, method || "cash", notes ?? null);
+  } catch (error) {
+    const known = error instanceof SettlementError;
+    res.status(known ? error.status : 500).json({ error: known ? error.message : "Не вдалося записати платіж." });
+    return;
   }
+  const booking = verifiedBooking;
 
   let fiscalization: any = null;
   try {

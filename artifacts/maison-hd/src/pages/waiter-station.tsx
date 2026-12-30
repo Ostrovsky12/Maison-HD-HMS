@@ -670,8 +670,8 @@ function PaymentDialog({ orderId, total, onPaid, onClose }: {
   const pay = async () => {
     setLoading(true);
     try {
-      const body: any = { paymentMethod: method, paidAmount: Number(given) || finalAmt };
-      if (tipPct) { body.tipPct = tipPct; body.tip = tipAmt; }
+      const body: any = { paymentMethod: method, paidAmount: method === "cash" ? Number(given) || finalAmt : finalAmt };
+      if (tipPct) { body.tipPct = tipPct; body.tipAmount = tipAmt; }
       const r = await apiFetch(`/fb/orders/${orderId}/pay`, { method: "POST", body: JSON.stringify(body) });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "Помилка");

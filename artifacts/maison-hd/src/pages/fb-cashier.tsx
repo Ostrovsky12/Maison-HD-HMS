@@ -1243,7 +1243,8 @@ function ReceiptArchive() {
     if (reason === null) return;
     setReturning(order.id);
     try {
-      await apiFetch(`/orders/${order.id}/return`, { method: "POST", body: JSON.stringify({ reason }) });
+      const result = await apiFetch(`/orders/${order.id}/return`, { method: "POST", body: JSON.stringify({ reason }) });
+      if (result.fiscalReceiptNeedsReturn) alert("Увага: за цим рахунком видано фіскальний чек. Чек повернення оформіть окремо.");
       setOrders(prev => prev.filter(o => o.id !== order.id));
     } catch (e: any) { alert("Помилка повернення: " + e.message); }
     finally { setReturning(null); }
