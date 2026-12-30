@@ -34,3 +34,4 @@
 - [DOGODA booking brand](dogoda-booking-brand.md) — DOGODA-only styling; booking starts with dates, not a hero or pre-search gallery.
 - [Canvas action contract](canvas-runtime-actions.md) — live actions use type and nested shape; automatic placement needs names and shapeIds.
 - [Product completion goal](product-completion-goal.md) — повна готовність multi-tenant SaaS за продуктовою картою; спершу безпека й гроші.
+- [Legacy bootstrap fragility](legacy-bootstrap-fragility.md) — startup stops on old drift; keep backups and new DDL independent, verify in DB.

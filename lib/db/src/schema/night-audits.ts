@@ -1,4 +1,4 @@
-import { pgTable, serial, integer, text, timestamp, date, real, json, pgEnum } from "drizzle-orm/pg-core";
+import { pgTable, serial, integer, text, timestamp, date, real, json, pgEnum, jsonb } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { usersTable } from "./users";
@@ -7,6 +7,7 @@ export const nightAuditStatusEnum = pgEnum("night_audit_status", ["pending", "co
 
 export const nightAuditsTable = pgTable("night_audits", {
   id: serial("id").primaryKey(),
+  organizationId: integer("organization_id"),
   auditDate: date("audit_date").notNull(),
   totalUnits: integer("total_units").default(0),
   occupiedUnits: integer("occupied_units").default(0),
@@ -40,6 +41,11 @@ export const auditLogsTable = pgTable("audit_logs", {
   newData: json("new_data"),
   userId: integer("user_id").references(() => usersTable.id),
   ipAddress: text("ip_address"),
+  organizationId: integer("org_id"),
+  userEmail: text("user_email"),
+  resourceType: text("resource_type"),
+  resourceId: text("resource_id"),
+  meta: jsonb("meta"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 

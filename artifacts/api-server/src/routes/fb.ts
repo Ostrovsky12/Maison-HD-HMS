@@ -90,99 +90,11 @@ const checkRole = (req: any, res: any, allowed: string[]): boolean => {
 };
 
 // ─── Demo seed ────────────────────────────────────────────────────────────────
-async function seedDemo(orgId: number | null) {
-  if (!orgId) return;
-  const ex = await db.select({ id: fbCategoriesTable.id }).from(fbCategoriesTable).where(eq(fbCategoriesTable.organizationId, orgId)).limit(1);
-  if (ex.length > 0) return;
-
-  const cats = await db.insert(fbCategoriesTable).values([
-    { organizationId: orgId, name: "Сніданки", emoji: "🍳", sortOrder: 1 },
-    { organizationId: orgId, name: "Супи", emoji: "🍲", sortOrder: 2 },
-    { organizationId: orgId, name: "Основні страви", emoji: "🍖", sortOrder: 3 },
-    { organizationId: orgId, name: "Салати", emoji: "🥗", sortOrder: 4 },
-    { organizationId: orgId, name: "Десерти", emoji: "🍰", sortOrder: 5 },
-    { organizationId: orgId, name: "Напої", emoji: "🥤", sortOrder: 6 },
-    { organizationId: orgId, name: "Бар", emoji: "🍸", sortOrder: 7 },
-  ]).returning();
-
-  const items = await db.insert(fbItemsTable).values([
-    { organizationId: orgId, categoryId: cats[0].id, name: "Англійський сніданок", description: "Яєчня, бекон, тости, квасоля, гриби, томат", price: "320", cookMinutes: 20, isPopular: true, tags: ["популярне"], sortOrder: 1 },
-    { organizationId: orgId, categoryId: cats[0].id, name: "Вівсяна каша з ягодами", description: "Вівсянка на молоці, свіжі ягоди, мед", price: "180", cookMinutes: 10, isVegetarian: true, sortOrder: 2 },
-    { organizationId: orgId, categoryId: cats[0].id, name: "Омлет із сиром та зеленню", description: "Пухкий омлет, твердий сир, кріп, петрушка", price: "220", cookMinutes: 12, sortOrder: 3 },
-    { organizationId: orgId, categoryId: cats[1].id, name: "Борщ із пампушками", description: "Традиційний червоний борщ, сметана, пампушки з часником", price: "220", cookMinutes: 15, isPopular: true, sortOrder: 1 },
-    { organizationId: orgId, categoryId: cats[1].id, name: "Юшка рибна", description: "Юшка з форелі, картопля, зелень", price: "280", cookMinutes: 20, sortOrder: 2 },
-    { organizationId: orgId, categoryId: cats[2].id, name: "Стейк із телятини", description: "Телятина medium, картопля гратен, соус беарнез", price: "680", cookMinutes: 25, isPopular: true, tags: ["преміум"], sortOrder: 1 },
-    { organizationId: orgId, categoryId: cats[2].id, name: "Форель на грилі", description: "Філе форелі, лимон, тімьян, овочі-гриль", price: "520", cookMinutes: 20, sortOrder: 2 },
-    { organizationId: orgId, categoryId: cats[2].id, name: "Курка по-домашньому", description: "Куряча грудка, картопляне пюре, підлива", price: "380", cookMinutes: 25, sortOrder: 3 },
-    { organizationId: orgId, categoryId: cats[2].id, name: "Паста карбонара", description: "Спагеті, бекон, яйце, пармезан", price: "340", cookMinutes: 18, isVegetarian: false, sortOrder: 4 },
-    { organizationId: orgId, categoryId: cats[3].id, name: "Цезар із курятиною", description: "Романо, курятина гриль, соус Цезар, пармезан", price: "280", cookMinutes: 10, isPopular: true, sortOrder: 1 },
-    { organizationId: orgId, categoryId: cats[3].id, name: "Грецький салат", description: "Томати, огірки, олівки, фета, оливкова олія", price: "230", cookMinutes: 8, isVegetarian: true, sortOrder: 2 },
-    { organizationId: orgId, categoryId: cats[4].id, name: "Медовик", description: "Класичний торт медовик, сметанний крем", price: "180", cookMinutes: 3, isVegetarian: true, sortOrder: 1 },
-    { organizationId: orgId, categoryId: cats[4].id, name: "Чізкейк Нью-Йорк", description: "Ніжний чізкейк, ягідний соус", price: "220", cookMinutes: 3, isPopular: true, isVegetarian: true, sortOrder: 2 },
-    { organizationId: orgId, categoryId: cats[5].id, name: "Свіжовичавлений сік", description: "Апельсиновий або яблучний", price: "120", cookMinutes: 3, isVegetarian: true, sortOrder: 1 },
-    { organizationId: orgId, categoryId: cats[5].id, name: "Американо", description: "Подвійний еспресо, гаряча вода", price: "80", cookMinutes: 3, isVegetarian: true, sortOrder: 2 },
-    { organizationId: orgId, categoryId: cats[5].id, name: "Капучіно", description: "Еспресо, молоко, пінка", price: "100", cookMinutes: 4, isVegetarian: true, isPopular: true, sortOrder: 3 },
-    { organizationId: orgId, categoryId: cats[6].id, name: "Апероль-шприц", description: "Апероль, просекко, содова, апельсин", price: "220", cookMinutes: 3, sortOrder: 1 },
-    { organizationId: orgId, categoryId: cats[6].id, name: "Mojito", description: "Ром, лайм, м'ята, цукор, содова", price: "200", cookMinutes: 3, sortOrder: 2 },
-    { organizationId: orgId, categoryId: cats[6].id, name: "Craft пиво (500 мл)", description: "Місцеве крафтове пиво, на розлив", price: "160", cookMinutes: 2, sortOrder: 3 },
-  ]).returning();
-
-  const tables = await db.insert(fbTablesTable).values([
-    { organizationId: orgId, number: "1", capacity: 2, location: "Основний зал", status: "free" },
-    { organizationId: orgId, number: "2", capacity: 4, location: "Основний зал", status: "free" },
-    { organizationId: orgId, number: "3", capacity: 4, location: "Основний зал", status: "free" },
-    { organizationId: orgId, number: "4", capacity: 6, location: "Основний зал", status: "free" },
-    { organizationId: orgId, number: "5", capacity: 6, location: "Основний зал", status: "free" },
-    { organizationId: orgId, number: "6", capacity: 8, location: "Основний зал", status: "free" },
-    { organizationId: orgId, number: "VIP-1", capacity: 4, location: "VIP-зона", status: "free" },
-    { organizationId: orgId, number: "VIP-2", capacity: 6, location: "VIP-зона", status: "free" },
-    { organizationId: orgId, number: "Т-1", capacity: 4, location: "Тераса", status: "free" },
-    { organizationId: orgId, number: "Т-2", capacity: 4, location: "Тераса", status: "free" },
-    { organizationId: orgId, number: "Б-1", capacity: 2, location: "Бар", status: "free" },
-    { organizationId: orgId, number: "Б-2", capacity: 2, location: "Бар", status: "free" },
-  ]).returning();
-
-  // Seed 3 active demo orders
-  const order1 = await db.insert(fbOrdersTable).values({
-    organizationId: orgId, tableId: tables[1].id, orderType: "dine_in",
-    guestName: "Родина Ковальських", guestCount: 4, status: "in_kitchen",
-    totalAmount: "900", notes: "Без цибулі в салаті",
-  }).returning();
-  await db.update(fbTablesTable).set({ status: "occupied", currentOrderId: order1[0].id }).where(eq(fbTablesTable.id, tables[1].id));
-  await db.insert(fbOrderItemsTable).values([
-    { orderId: order1[0].id, itemId: items[3].id, organizationId: orgId, name: items[3].name, price: items[3].price, quantity: 2, totalPrice: "440", status: "cooking" },
-    { orderId: order1[0].id, itemId: items[9].id, organizationId: orgId, name: items[9].name, price: items[9].price, quantity: 2, totalPrice: "560", status: "pending" },
-  ]);
-
-  const order2 = await db.insert(fbOrdersTable).values({
-    organizationId: orgId, tableId: tables[6].id, orderType: "dine_in",
-    guestName: "Іван Петренко", guestCount: 2, status: "open",
-    totalAmount: "1220",
-  }).returning();
-  await db.update(fbTablesTable).set({ status: "occupied", currentOrderId: order2[0].id }).where(eq(fbTablesTable.id, tables[6].id));
-  await db.insert(fbOrderItemsTable).values([
-    { orderId: order2[0].id, itemId: items[5].id, organizationId: orgId, name: items[5].name, price: items[5].price, quantity: 1, totalPrice: "680", status: "pending" },
-    { orderId: order2[0].id, itemId: items[15].id, organizationId: orgId, name: items[15].name, price: items[15].price, quantity: 2, totalPrice: "200", status: "pending" },
-    { orderId: order2[0].id, itemId: items[12].id, organizationId: orgId, name: items[12].name, price: items[12].price, quantity: 2, totalPrice: "440", status: "pending" },
-  ]);
-
-  const order3 = await db.insert(fbOrdersTable).values({
-    organizationId: orgId, orderType: "room_service",
-    guestName: "Олена Морозова", roomNumber: "205", guestCount: 1, status: "open",
-    totalAmount: "420",
-  }).returning();
-  await db.insert(fbOrderItemsTable).values([
-    { orderId: order3[0].id, itemId: items[0].id, organizationId: orgId, name: items[0].name, price: items[0].price, quantity: 1, totalPrice: "320", status: "pending" },
-    { orderId: order3[0].id, itemId: items[14].id, organizationId: orgId, name: items[14].name, price: items[14].price, quantity: 1, totalPrice: "80", status: "pending" },
-    { orderId: order3[0].id, itemId: items[15].id, organizationId: orgId, name: items[15].name, price: items[15].price, quantity: 1, totalPrice: "100", status: "pending" },
-  ]);
-}
 
 // ─── Stats ────────────────────────────────────────────────────────────────────
 router.get("/stats", requireAuth, async (req: any, res) => {
   try {
     const orgId = await resolveOrgId(req);
-    await seedDemo(orgId);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
@@ -223,7 +135,6 @@ router.get("/stats", requireAuth, async (req: any, res) => {
 router.get("/categories", requireAuth, async (req: any, res) => {
   try {
     const orgId = await resolveOrgId(req);
-    await seedDemo(orgId);
     const cats = await db.select().from(fbCategoriesTable).where(eq(fbCategoriesTable.organizationId, orgId)).orderBy(asc(fbCategoriesTable.sortOrder));
     res.json({ categories: cats });
   } catch (e: any) { res.status(500).json({ error: e.message }); }

@@ -85,7 +85,11 @@ export default function OtaPage() {
             <h1 className="text-2xl font-bold flex items-center gap-2"><Globe className="h-7 w-7 text-violet-600" />OTA Channel Manager</h1>
             <p className="text-gray-500 text-sm">Управління каналами дистрибуції: Booking.com, Airbnb, Expedia та інші</p>
           </div>
-          {tab === "channels" && <Button className="bg-violet-600 hover:bg-violet-700" onClick={() => setShowNew(true)}><Plus className="h-4 w-4 mr-2" />Додати канал</Button>}
+          {false && tab === "channels" && <Button className="bg-violet-600 hover:bg-violet-700" onClick={() => setShowNew(true)}><Plus className="h-4 w-4 mr-2" />Додати канал</Button>}
+        </div>
+
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          Підключення Booking.com, Airbnb та інших каналів ще не реалізоване. Наявність номерів туди не передається, тому керуйте нею в кабінетах цих сервісів.
         </div>
 
         {/* Stats */}

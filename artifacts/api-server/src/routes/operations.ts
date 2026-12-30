@@ -3,11 +3,16 @@ import { db } from "@workspace/db";
 import { requireAuth } from "../lib/auth.js";
 
 const router = Router();
+// Without an organization there is nothing safe to show; never default to another tenant.
+const requireOrg = (req: any, res: any, next: any) =>
+  req.user?.organizationId ?? req.user?.organization_id
+    ? next()
+    : res.status(403).json({ error: "Користувач не прив’язаний до організації" });
 
 const DB = () => (db as any).$client;
 
 function getOrg(req: any): number {
-  return req.user?.organizationId ?? req.user?.organization_id ?? 1;
+  return req.user.organizationId ?? req.user.organization_id;
 }
 function getUserId(req: any): number | null {
   return req.user?.id ?? null;
@@ -17,7 +22,7 @@ function getUserName(req: any): string {
 }
 
 // ─── Dashboard Overview ───────────────────────────────────────────────────────
-router.get("/dashboard", requireAuth, async (req: any, res) => {
+router.get("/dashboard", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const client = DB();
@@ -90,7 +95,7 @@ router.get("/dashboard", requireAuth, async (req: any, res) => {
 });
 
 // ─── Room Status Board ────────────────────────────────────────────────────────
-router.get("/room-board", requireAuth, async (req: any, res) => {
+router.get("/room-board", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const { property_id } = req.query;
@@ -152,7 +157,7 @@ router.get("/room-board", requireAuth, async (req: any, res) => {
   }
 });
 
-router.patch("/room-board/:unitId/status", requireAuth, async (req: any, res) => {
+router.patch("/room-board/:unitId/status", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const { unitId } = req.params;
     const { status } = req.body;
@@ -167,7 +172,7 @@ router.patch("/room-board/:unitId/status", requireAuth, async (req: any, res) =>
 });
 
 // ─── HK Tasks ────────────────────────────────────────────────────────────────
-router.get("/tasks", requireAuth, async (req: any, res) => {
+router.get("/tasks", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const { status, task_type, assigned_to, property_id, date } = req.query;
@@ -227,7 +232,7 @@ router.get("/tasks", requireAuth, async (req: any, res) => {
   }
 });
 
-router.post("/tasks", requireAuth, async (req: any, res) => {
+router.post("/tasks", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const {
       unit_id, title, description, task_type = "cleaning", priority = "medium",
@@ -250,7 +255,7 @@ router.post("/tasks", requireAuth, async (req: any, res) => {
   }
 });
 
-router.patch("/tasks/:id", requireAuth, async (req: any, res) => {
+router.patch("/tasks/:id", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const { id } = req.params;
     const updates = req.body;
@@ -282,7 +287,7 @@ router.patch("/tasks/:id", requireAuth, async (req: any, res) => {
   }
 });
 
-router.post("/tasks/:id/comment", requireAuth, async (req: any, res) => {
+router.post("/tasks/:id/comment", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const { id } = req.params;
     const { text, photo_urls = [] } = req.body;
@@ -297,7 +302,7 @@ router.post("/tasks/:id/comment", requireAuth, async (req: any, res) => {
 });
 
 // ─── Maintenance Tickets ──────────────────────────────────────────────────────
-router.get("/maintenance", requireAuth, async (req: any, res) => {
+router.get("/maintenance", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const { status, category, priority, property_id, assigned_to } = req.query;
@@ -375,7 +380,7 @@ router.get("/maintenance", requireAuth, async (req: any, res) => {
   }
 });
 
-router.post("/maintenance", requireAuth, async (req: any, res) => {
+router.post("/maintenance", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const userId = getUserId(req);
@@ -414,7 +419,7 @@ router.post("/maintenance", requireAuth, async (req: any, res) => {
   }
 });
 
-router.patch("/maintenance/:id", requireAuth, async (req: any, res) => {
+router.patch("/maintenance/:id", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const { id } = req.params;
     const orgId = getOrg(req);
@@ -462,7 +467,7 @@ router.patch("/maintenance/:id", requireAuth, async (req: any, res) => {
   }
 });
 
-router.post("/maintenance/:id/comment", requireAuth, async (req: any, res) => {
+router.post("/maintenance/:id/comment", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const { id } = req.params;
     const { text, photo_urls = [] } = req.body;
@@ -486,7 +491,7 @@ router.post("/maintenance/:id/comment", requireAuth, async (req: any, res) => {
 });
 
 // ─── Preventive Maintenance Schedules ────────────────────────────────────────
-router.get("/maintenance/schedules", requireAuth, async (req: any, res) => {
+router.get("/maintenance/schedules", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const result = await DB().query(`
@@ -508,7 +513,7 @@ router.get("/maintenance/schedules", requireAuth, async (req: any, res) => {
 });
 
 // ─── Lost & Found ─────────────────────────────────────────────────────────────
-router.get("/lost-found", requireAuth, async (req: any, res) => {
+router.get("/lost-found", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const { status, category } = req.query;
@@ -555,7 +560,7 @@ router.get("/lost-found", requireAuth, async (req: any, res) => {
   }
 });
 
-router.post("/lost-found", requireAuth, async (req: any, res) => {
+router.post("/lost-found", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const userId = getUserId(req);
@@ -588,7 +593,7 @@ router.post("/lost-found", requireAuth, async (req: any, res) => {
   }
 });
 
-router.patch("/lost-found/:id", requireAuth, async (req: any, res) => {
+router.patch("/lost-found/:id", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const { id } = req.params;
     const updates = req.body;
@@ -614,7 +619,7 @@ router.patch("/lost-found/:id", requireAuth, async (req: any, res) => {
   }
 });
 
-router.post("/lost-found/:id/comment", requireAuth, async (req: any, res) => {
+router.post("/lost-found/:id/comment", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const { id } = req.params;
     const { text, photo_urls = [] } = req.body;
@@ -629,7 +634,7 @@ router.post("/lost-found/:id/comment", requireAuth, async (req: any, res) => {
 });
 
 // ─── Inspections ──────────────────────────────────────────────────────────────
-router.get("/inspections", requireAuth, async (req: any, res) => {
+router.get("/inspections", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const { status, inspection_type, property_id } = req.query;
@@ -680,7 +685,7 @@ router.get("/inspections", requireAuth, async (req: any, res) => {
   }
 });
 
-router.post("/inspections", requireAuth, async (req: any, res) => {
+router.post("/inspections", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const userId = getUserId(req);
@@ -715,7 +720,7 @@ router.post("/inspections", requireAuth, async (req: any, res) => {
   }
 });
 
-router.patch("/inspections/:id", requireAuth, async (req: any, res) => {
+router.patch("/inspections/:id", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const { id } = req.params;
     const userId = getUserId(req);
@@ -745,7 +750,7 @@ router.patch("/inspections/:id", requireAuth, async (req: any, res) => {
   }
 });
 
-router.post("/inspections/:id/comment", requireAuth, async (req: any, res) => {
+router.post("/inspections/:id/comment", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const { id } = req.params;
     const { text, photo_urls = [] } = req.body;
@@ -760,7 +765,7 @@ router.post("/inspections/:id/comment", requireAuth, async (req: any, res) => {
 });
 
 // ─── Staff ────────────────────────────────────────────────────────────────────
-router.get("/staff", requireAuth, async (req: any, res) => {
+router.get("/staff", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const result = await DB().query(`
@@ -778,7 +783,7 @@ router.get("/staff", requireAuth, async (req: any, res) => {
 });
 
 // ─── Properties ───────────────────────────────────────────────────────────────
-router.get("/properties", requireAuth, async (req: any, res) => {
+router.get("/properties", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const result = await DB().query(
@@ -792,7 +797,7 @@ router.get("/properties", requireAuth, async (req: any, res) => {
 });
 
 // ─── Units ────────────────────────────────────────────────────────────────────
-router.get("/units", requireAuth, async (req: any, res) => {
+router.get("/units", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const { property_id } = req.query;

@@ -16,58 +16,11 @@ const MODIFIER_ICONS: Record<string, string> = {
   event: "🎉", last_minute: "⚡", early_bird: "🐦",
 };
 
-async function seedDemoRevenue(orgId: number) {
-  const ex = await db.select({ id: ratePlansTable.id })
-    .from(ratePlansTable).where(eq(ratePlansTable.organizationId, orgId)).limit(1);
-  if (ex.length > 0) return;
-
-  const plans = await db.insert(ratePlansTable).values([
-    { organizationId: orgId, name: "Стандартний тариф", description: "Базовий тариф з гнучким скасуванням", baseModifier: "1.0", status: "active" as any, isDefault: true, cancellationPolicy: "flexible", minStay: 1, includesBreakfast: false },
-    { organizationId: orgId, name: "Тариф з сніданком", description: "Включає щоденний сніданок на двох", baseModifier: "1.15", status: "active" as any, cancellationPolicy: "moderate", minStay: 1, includesBreakfast: true },
-    { organizationId: orgId, name: "Невідмовний тариф", description: "Без скасування — мінімальна ціна", baseModifier: "0.85", status: "active" as any, cancellationPolicy: "strict", minStay: 2 },
-    { organizationId: orgId, name: "Довгостроковий (7+ ночей)", description: "Знижка для тривалого перебування", baseModifier: "0.80", status: "active" as any, cancellationPolicy: "moderate", minStay: 7 },
-  ]).returning();
-
-  await db.insert(pricingRulesTable).values([
-    { organizationId: orgId, ratePlanId: plans[0].id, name: "Висока завантаженість (>80%)", ruleType: "occupancy" as any, conditions: { min: 80, max: 100 }, modifierType: "percent", modifierValue: "20", priority: 10, isActive: true },
-    { organizationId: orgId, ratePlanId: plans[0].id, name: "Низька завантаженість (<40%)", ruleType: "occupancy" as any, conditions: { min: 0, max: 40 }, modifierType: "percent", modifierValue: "-15", priority: 10, isActive: true },
-    { organizationId: orgId, ratePlanId: plans[0].id, name: "Літній сезон (червень–серпень)", ruleType: "season" as any, conditions: { months: [6, 7, 8] }, modifierType: "percent", modifierValue: "30", priority: 5, isActive: true, validFrom: "2026-06-01", validTo: "2026-08-31" },
-    { organizationId: orgId, ratePlanId: plans[0].id, name: "Святкові вихідні (пт–нд)", ruleType: "day_of_week" as any, conditions: { days: [5, 6, 0] }, modifierType: "percent", modifierValue: "15", priority: 3, isActive: true },
-    { organizationId: orgId, ratePlanId: plans[0].id, name: "Last Minute (до 3 днів)", ruleType: "last_minute" as any, conditions: { daysAhead: 3 }, modifierType: "percent", modifierValue: "-20", priority: 8, isActive: false },
-    { organizationId: orgId, ratePlanId: plans[0].id, name: "Early Bird (60+ днів наперед)", ruleType: "early_bird" as any, conditions: { daysAhead: 60 }, modifierType: "percent", modifierValue: "-10", priority: 4, isActive: true },
-    { organizationId: orgId, ratePlanId: plans[0].id, name: "День незалежності", ruleType: "event" as any, conditions: { date: "2026-08-24" }, modifierType: "percent", modifierValue: "40", priority: 15, isActive: true },
-    { organizationId: orgId, ratePlanId: plans[0].id, name: "Новий рік", ruleType: "event" as any, conditions: { dates: ["2026-12-31", "2027-01-01"] }, modifierType: "percent", modifierValue: "60", priority: 20, isActive: true, validFrom: "2026-12-30", validTo: "2027-01-02" },
-  ]);
-
-  // Seed a few price overrides for upcoming dates
-  const units = await db.select({ id: unitsTable.id }).from(unitsTable).limit(3);
-  const today = new Date();
-  if (units.length > 0) {
-    const overrides: any[] = [];
-    for (let d = 1; d <= 10; d++) {
-      const dt = new Date(today);
-      dt.setDate(dt.getDate() + d);
-      const dateStr = dt.toISOString().slice(0, 10);
-      if (d === 5 || d === 6) {
-        overrides.push({ organizationId: orgId, unitId: units[0].id, overrideDate: dateStr, customPrice: "2800", reason: "Виставка у місті" });
-      }
-      if (d === 8) {
-        overrides.push({ organizationId: orgId, unitId: units[1]?.id || units[0].id, overrideDate: dateStr, isClosed: true, reason: "Технічне обслуговування" });
-      }
-    }
-    if (overrides.length > 0) {
-      for (const o of overrides) {
-        try { await db.insert(pricingOverridesTable).values(o); } catch {}
-      }
-    }
-  }
-}
 
 // GET /stats
 router.get("/stats", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
-    await seedDemoRevenue(orgId);
     const [plans, rules, overrides] = await Promise.all([
       db.select({ id: ratePlansTable.id, status: ratePlansTable.status, isDefault: ratePlansTable.isDefault })
         .from(ratePlansTable).where(eq(ratePlansTable.organizationId, orgId)),
@@ -93,7 +46,6 @@ router.get("/stats", requireAuth, async (req: any, res) => {
 router.get("/plans", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
-    await seedDemoRevenue(orgId);
     const plans = await db.select().from(ratePlansTable)
       .where(eq(ratePlansTable.organizationId, orgId))
       .orderBy(desc(ratePlansTable.isDefault), asc(ratePlansTable.createdAt));
@@ -125,7 +77,6 @@ router.patch("/plans/:id", requireAuth, async (req: any, res) => {
 router.get("/rules", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
-    await seedDemoRevenue(orgId);
     const rules = await db.select({
       id: pricingRulesTable.id, name: pricingRulesTable.name,
       ruleType: pricingRulesTable.ruleType, conditions: pricingRulesTable.conditions,
@@ -220,7 +171,6 @@ router.get("/units", requireAuth, async (req: any, res) => {
 router.get("/calendar", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
-    await seedDemoRevenue(orgId);
 
     const unitId = req.query.unitId ? parseInt(req.query.unitId as string) : null;
     const fromStr = (req.query.from as string) || new Date().toISOString().slice(0, 10);

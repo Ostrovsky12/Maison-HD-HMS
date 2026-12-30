@@ -11,96 +11,11 @@ const getOrg = (req: any) => req.user?.organizationId;
 
 const MONTHS_UA = ["Січ","Лют","Бер","Кві","Тра","Чер","Лип","Сер","Вер","Жов","Лис","Гру"];
 
-async function seedDemoRentals(orgId: number) {
-  const ex = await db.select({ id: rentalContractsTable.id })
-    .from(rentalContractsTable).where(eq(rentalContractsTable.organizationId, orgId)).limit(1);
-  if (ex.length > 0) return;
-
-  // Get unit IDs belonging to this org
-  const units = await db.select({ id: unitsTable.id, name: unitsTable.name })
-    .from(unitsTable)
-    .innerJoin(propertiesTable, eq(unitsTable.propertyId, propertiesTable.id))
-    .where(eq(propertiesTable.organizationId, orgId))
-    .limit(8);
-  if (units.length < 3) return;
-
-  // Use org-specific contract numbers to avoid UNIQUE constraint conflicts
-  const prefix = `РЕН-${orgId}`;
-  const contracts = await db.insert(rentalContractsTable).values([
-    {
-      organizationId: orgId, unitId: units[0].id,
-      tenantName: "Петренко Михайло Вікторович",
-      tenantEmail: "petro.mv@gmail.com", tenantPhone: "+380671234567",
-      tenantPassport: "АА123456", startDate: "2026-01-01", endDate: "2026-12-31",
-      monthlyRate: "8500", depositAmount: "17000", depositPaid: true,
-      status: "active" as any, contractNumber: `${prefix}-2026-001`,
-      notes: "Довгострокова оренда котеджу",
-    },
-    {
-      organizationId: orgId, unitId: units[1].id,
-      tenantName: "Коваленко Олена Степанівна",
-      tenantEmail: "kovalenko.o@ukr.net", tenantPhone: "+380502345678",
-      startDate: "2026-02-01", endDate: "2026-07-31",
-      monthlyRate: "6000", depositAmount: "12000", depositPaid: true,
-      status: "active" as any, contractNumber: `${prefix}-2026-002`,
-    },
-    {
-      organizationId: orgId, unitId: units[2].id,
-      tenantName: "Іваненко Тарас Олексійович",
-      tenantEmail: "taras.i@gmail.com", tenantPhone: "+380633456789",
-      startDate: "2026-05-01", endDate: null,
-      monthlyRate: "9200", depositAmount: "18400", depositPaid: false,
-      status: "upcoming" as any, contractNumber: `${prefix}-2026-003`,
-      notes: "Безстроковий договір",
-    },
-    {
-      organizationId: orgId, unitId: units[3]?.id || units[0].id,
-      tenantName: "Бондаренко Наталія Іванівна",
-      tenantEmail: "bondar.n@yahoo.com", tenantPhone: "+380504567890",
-      startDate: "2025-06-01", endDate: "2026-03-31",
-      monthlyRate: "7500", depositAmount: "15000", depositPaid: true,
-      status: "ended" as any, contractNumber: `${prefix}-2025-008`,
-    },
-  ]).returning();
-
-  // Seed payments for active contracts
-  const today = new Date();
-  const paymentRows: any[] = [];
-  for (const c of contracts.slice(0, 2)) {
-    const rate = parseFloat(String(c.monthlyRate));
-    const start = new Date(c.startDate);
-    for (let m = 0; m < 6; m++) {
-      const mo = new Date(start.getFullYear(), start.getMonth() + m, 1);
-      if (mo > today) break;
-      const isPaid = m < 3;
-      const isOverdue = !isPaid && mo < new Date(today.getFullYear(), today.getMonth(), 1);
-      paymentRows.push({
-        organizationId: orgId, contractId: c.id,
-        periodYear: mo.getFullYear(), periodMonth: mo.getMonth() + 1,
-        amount: String(rate),
-        status: isPaid ? "paid" : isOverdue ? "overdue" : "pending",
-        dueDate: new Date(mo.getFullYear(), mo.getMonth(), 5).toISOString().slice(0, 10),
-        paidDate: isPaid ? new Date(mo.getFullYear(), mo.getMonth(), 3).toISOString().slice(0, 10) : null,
-        paymentMethod: isPaid ? (Math.random() > 0.5 ? "bank_transfer" : "cash") : null,
-      });
-    }
-  }
-  if (paymentRows.length > 0) await db.insert(rentalPaymentsTable).values(paymentRows);
-
-  // Seed maintenance requests
-  await db.insert(rentalRequestsTable).values([
-    { organizationId: orgId, contractId: contracts[0].id, title: "Несправний змішувач у ванній", description: "Протікає гаряча вода", priority: "high", status: "open" },
-    { organizationId: orgId, contractId: contracts[0].id, title: "Заміна лампочки на кухні", description: "LED лампа перегоріла", priority: "low", status: "resolved" },
-    { organizationId: orgId, contractId: contracts[1].id, title: "Проблема з wi-fi сигналом", description: "Слабкий сигнал у спальні", priority: "medium", status: "in_progress" },
-    { organizationId: orgId, contractId: contracts[1].id, title: "Скрипить підлога", description: "Паркет у вітальні скрипить", priority: "low", status: "open" },
-  ]);
-}
 
 // ─── GET /stats ───────────────────────────────────────────────────────────────
 router.get("/stats", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
-    await seedDemoRentals(orgId);
     const [contracts, payments, requests] = await Promise.all([
       db.select({ id: rentalContractsTable.id, status: rentalContractsTable.status, monthlyRate: rentalContractsTable.monthlyRate })
         .from(rentalContractsTable).where(eq(rentalContractsTable.organizationId, orgId)),
@@ -128,7 +43,6 @@ router.get("/stats", requireAuth, async (req: any, res) => {
 router.get("/contracts", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
-    await seedDemoRentals(orgId);
     const contracts = await db.select({
       id: rentalContractsTable.id,
       contractNumber: rentalContractsTable.contractNumber,

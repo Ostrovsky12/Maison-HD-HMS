@@ -5,16 +5,21 @@ import { requireAuth } from "../lib/auth.js";
 import { sendPushToOrg, sendPushToUsers } from "./push.js";
 
 const router = Router();
+// Without an organization there is nothing safe to show; never default to another tenant.
+const requireOrg = (req: any, res: any, next: any) =>
+  req.user?.organizationId ?? req.user?.organization_id
+    ? next()
+    : res.status(403).json({ error: "Користувач не прив’язаний до організації" });
 
 function getOrg(req: any): number {
-  return req.user?.organizationId ?? req.user?.organization_id ?? 1;
+  return req.user.organizationId ?? req.user.organization_id;
 }
 function getUserId(req: any): number | null {
   return req.user?.id ?? null;
 }
 
 // ─── Stats ───────────────────────────────────────────────────────────────────
-router.get("/stats", requireAuth, async (req: any, res) => {
+router.get("/stats", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
 
@@ -61,7 +66,7 @@ router.get("/stats", requireAuth, async (req: any, res) => {
 });
 
 // ─── List requests ────────────────────────────────────────────────────────────
-router.get("/", requireAuth, async (req: any, res) => {
+router.get("/", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const { status, priority, category, propertyId, search, page, limit: lim, assignedToMe } = req.query as any;
@@ -116,7 +121,7 @@ router.get("/", requireAuth, async (req: any, res) => {
 });
 
 // ─── Get single request ───────────────────────────────────────────────────────
-router.get("/:id", requireAuth, async (req: any, res) => {
+router.get("/:id", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const id = parseInt(req.params.id);
@@ -152,7 +157,7 @@ router.get("/:id", requireAuth, async (req: any, res) => {
 });
 
 // ─── Create request ───────────────────────────────────────────────────────────
-router.post("/", requireAuth, async (req: any, res) => {
+router.post("/", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const userId = getUserId(req);
@@ -215,7 +220,7 @@ router.post("/", requireAuth, async (req: any, res) => {
 });
 
 // ─── Update request ───────────────────────────────────────────────────────────
-router.patch("/:id", requireAuth, async (req: any, res) => {
+router.patch("/:id", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const userId = getUserId(req);
@@ -275,7 +280,7 @@ router.patch("/:id", requireAuth, async (req: any, res) => {
 });
 
 // ─── Delete request ───────────────────────────────────────────────────────────
-router.delete("/:id", requireAuth, async (req: any, res) => {
+router.delete("/:id", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const id = parseInt(req.params.id);
@@ -287,7 +292,7 @@ router.delete("/:id", requireAuth, async (req: any, res) => {
 });
 
 // ─── Add log/comment ──────────────────────────────────────────────────────────
-router.post("/:id/logs", requireAuth, async (req: any, res) => {
+router.post("/:id/logs", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const userId = getUserId(req);
     const id = parseInt(req.params.id);
@@ -305,7 +310,7 @@ router.post("/:id/logs", requireAuth, async (req: any, res) => {
 });
 
 // ─── Schedules list ───────────────────────────────────────────────────────────
-router.get("/schedules/list", requireAuth, async (req: any, res) => {
+router.get("/schedules/list", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const { propertyId, category } = req.query as any;
@@ -335,7 +340,7 @@ router.get("/schedules/list", requireAuth, async (req: any, res) => {
 });
 
 // ─── Create schedule ──────────────────────────────────────────────────────────
-router.post("/schedules", requireAuth, async (req: any, res) => {
+router.post("/schedules", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const {
@@ -369,7 +374,7 @@ router.post("/schedules", requireAuth, async (req: any, res) => {
 });
 
 // ─── Update schedule ──────────────────────────────────────────────────────────
-router.patch("/schedules/:id", requireAuth, async (req: any, res) => {
+router.patch("/schedules/:id", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const id = parseInt(req.params.id);
@@ -405,7 +410,7 @@ router.patch("/schedules/:id", requireAuth, async (req: any, res) => {
 });
 
 // ─── Mark schedule performed → auto-create request ────────────────────────────
-router.post("/schedules/:id/perform", requireAuth, async (req: any, res) => {
+router.post("/schedules/:id/perform", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const userId = getUserId(req);
@@ -454,7 +459,7 @@ router.post("/schedules/:id/perform", requireAuth, async (req: any, res) => {
 });
 
 // ─── Delete schedule ──────────────────────────────────────────────────────────
-router.delete("/schedules/:id", requireAuth, async (req: any, res) => {
+router.delete("/schedules/:id", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const id = parseInt(req.params.id);
@@ -466,7 +471,7 @@ router.delete("/schedules/:id", requireAuth, async (req: any, res) => {
 });
 
 // ─── Cost analytics ───────────────────────────────────────────────────────────
-router.get("/analytics/costs", requireAuth, async (req: any, res) => {
+router.get("/analytics/costs", requireAuth, requireOrg, async (req: any, res) => {
   try {
     const orgId = getOrg(req);
     const { period } = req.query as any;

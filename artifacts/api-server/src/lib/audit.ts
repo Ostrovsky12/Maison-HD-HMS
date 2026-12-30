@@ -32,10 +32,10 @@ export async function logAudit(entry: AuditEntry): Promise<void> {
   try {
     await db.execute(sql`
       INSERT INTO audit_logs
-        (org_id, user_id, user_email, action, resource_type, resource_id, meta, ip_address, created_at)
+        (org_id, user_id, user_email, action, entity_type, resource_type, resource_id, meta, ip_address, created_at)
       VALUES
         (${entry.orgId ?? null}, ${entry.userId ?? null}, ${entry.userEmail ?? null},
-         ${entry.action}, ${entry.resourceType}, ${entry.resourceId ?? null},
+         ${entry.action}, ${entry.resourceType}, ${entry.resourceType}, ${entry.resourceId ?? null},
          ${entry.meta ? JSON.stringify(entry.meta) : null}::jsonb,
          ${entry.ipAddress ?? null}, NOW())
     `);

@@ -30,7 +30,7 @@ app.use(express.json(), (req: any, _res, next) => {
 app.post("/callback", servioReservationPaymentCallback);
 app.use("/reservations", router);
 const id = "00000000-0000-4000-8000-000000000001";
-const input = { checkIn: "2026-12-01", checkOut: "2026-12-03", adults: 2, childAges: [], useExtraBed: false,
+const input = { checkIn: "2099-12-01", checkOut: "2099-12-03", adults: 2, childAges: [], useExtraBed: false,
   companyId: 0, companyCodeId: 0, conditionId: 0, categoryId: 11, priceListId: 90, rateConditionId: 1, propertyId: 4,
   requestId: id, firstName: "Test", lastName: "Guest", phone: "+380000000000", email: "test@example.invalid",
   expectedTotal: 200, authorizeProviderWrite: true, agreeTerms: true, agreeNonRefundable: true, tariffPolicyVersion: BOOKING_TARIFF_POLICY.version };

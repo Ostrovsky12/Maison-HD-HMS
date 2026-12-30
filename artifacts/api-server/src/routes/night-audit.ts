@@ -9,7 +9,11 @@ const router = Router();
 router.get("/night", requireAuth, async (req, res) => {
   const limit = parseInt((req.query.limit as string) || "30");
 
+  const orgId = (req as any).user?.organizationId;
+  if (!orgId) { res.status(403).json({ error: "Forbidden" }); return; }
+
   const audits = await db.select().from(nightAuditsTable)
+    .where(eq(nightAuditsTable.organizationId, orgId))
     .orderBy(desc(nightAuditsTable.auditDate))
     .limit(limit);
 
@@ -18,6 +22,7 @@ router.get("/night", requireAuth, async (req, res) => {
 
 router.post("/night", requireAuth, async (req, res) => {
   const user = (req as any).user;
+  if (!user?.organizationId) { res.status(403).json({ error: "Forbidden" }); return; }
   const { auditDate } = req.body || {};
   const targetDate = auditDate || new Date().toISOString().split("T")[0];
 
@@ -34,15 +39,9 @@ router.post("/night", requireAuth, async (req, res) => {
   let accommodationRevenue = 0;
 
   try {
-    let propIds: number[] = [];
-    if (user.organizationId) {
-      const props = await db.select({ id: propertiesTable.id }).from(propertiesTable)
-        .where(eq(propertiesTable.organizationId, user.organizationId));
-      propIds = props.map(p => p.id);
-    }
-
     const units = await db.select({ id: unitsTable.id }).from(unitsTable)
-      .where(propIds.length > 0 ? inArray(unitsTable.propertyId, propIds) : undefined);
+      .innerJoin(propertiesTable, eq(unitsTable.propertyId, propertiesTable.id))
+      .where(eq(propertiesTable.organizationId, user.organizationId));
     totalUnits = units.length;
     const unitIds = units.map(u => u.id);
 
@@ -107,6 +106,7 @@ router.post("/night", requireAuth, async (req, res) => {
   const occupancyRate = totalUnits > 0 ? (occupiedUnits / totalUnits) * 100 : 0;
 
   const [audit] = await db.insert(nightAuditsTable).values({
+    organizationId: user.organizationId,
     auditDate: targetDate,
     totalUnits,
     occupiedUnits,
@@ -133,12 +133,15 @@ router.get("/logs", requireAuth, async (req, res) => {
   const { entityType, entityId, limit } = req.query;
   const maxLimit = parseInt((limit as string) || "50");
 
-  const conditions: any[] = [];
+  const orgId = (req as any).user?.organizationId;
+  if (!orgId) { res.status(403).json({ error: "Forbidden" }); return; }
+
+  const conditions: any[] = [eq(auditLogsTable.organizationId, orgId)];
   if (entityType) conditions.push(eq(auditLogsTable.entityType, entityType as string));
   if (entityId) conditions.push(eq(auditLogsTable.entityId, parseInt(entityId as string)));
 
   const logs = await db.select().from(auditLogsTable)
-    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .where(and(...conditions))
     .orderBy(desc(auditLogsTable.createdAt))
     .limit(maxLimit);
 

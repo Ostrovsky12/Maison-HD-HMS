@@ -114,28 +114,41 @@ async function gzip(input: Buffer): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-// ─── Simple daily scheduler ───────────────────────────────────────────────────
+// ─── Scheduler ────────────────────────────────────────────────────────────────
+// Autoscale instances sleep, so a fixed-time timer is usually never reached.
+// While awake, check hourly and back up when the newest copy is over a day old.
 
+const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const CHECK_EVERY_MS = 60 * 60 * 1000;
 let backupTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function scheduleBackups(): void {
-  const runAt = nextRunTime();
-  const msUntil = runAt.getTime() - Date.now();
-
-  console.log(`[backup] Next backup scheduled at ${runAt.toISOString()} (in ${Math.round(msUntil / 60000)} min)`);
-
-  backupTimer = setTimeout(async () => {
-    await runBackup();
-    scheduleBackups(); // reschedule for next day
-  }, msUntil);
+export function isBackupDue(fileNames: string[], now: Date = new Date()): boolean {
+  const times = fileNames
+    .map((name) => /backup-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})\.sql\.gz$/.exec(name))
+    .filter((m): m is RegExpExecArray => m !== null)
+    .map((m) => Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}Z`));
+  return times.length === 0 || now.getTime() - Math.max(...times) >= MAX_AGE_MS;
 }
 
-function nextRunTime(): Date {
-  const now = new Date();
-  const next = new Date(now);
-  next.setUTCHours(2, 0, 0, 0); // 02:00 UTC daily
-  if (next <= now) next.setUTCDate(next.getUTCDate() + 1);
-  return next;
+async function backupIfDue(): Promise<void> {
+  const bucket = getBucketName();
+  if (!bucket) return;
+  try {
+    const [files] = await objectStorageClient.bucket(bucket).getFiles({ prefix: "backups/" });
+    if (isBackupDue(files.map((f) => f.name))) await runBackup();
+  } catch (e: any) {
+    console.error("[backup] Due check failed:", e?.message);
+  }
+}
+
+export function scheduleBackups(): void {
+  // Development shares the bucket; its dumps must not push production copies out.
+  if (process.env.NODE_ENV === "development") return;
+  const tick = async () => {
+    await backupIfDue();
+    backupTimer = setTimeout(tick, CHECK_EVERY_MS);
+  };
+  backupTimer = setTimeout(tick, 30_000);
 }
 
 export function stopBackupScheduler(): void {

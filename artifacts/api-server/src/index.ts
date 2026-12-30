@@ -876,9 +876,24 @@ async function ensureSchema() {
 
 }
 
+async function ensureAuditColumns() {
+  await db.execute(sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS org_id INTEGER`);
+  await db.execute(sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS user_email TEXT`);
+  await db.execute(sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS resource_type TEXT`);
+  await db.execute(sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS resource_id TEXT`);
+  await db.execute(sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS meta JSONB`);
+  await db.execute(sql`ALTER TABLE night_audits ADD COLUMN IF NOT EXISTS organization_id INTEGER`);
+}
+
 async function bootstrap() {
   // Fail before seeders, schedulers, WebSockets, or the health endpoint start.
   logger.info("Ensuring database schema...");
+  // Runs on its own: the legacy bootstrap below can stop early and skip later statements.
+  try {
+    await ensureAuditColumns();
+  } catch (err) {
+    logger.error({ err }, "Audit column bootstrap error");
+  }
   let legacySchemaReady = false;
   try {
     await ensureSchema();
@@ -897,12 +912,13 @@ async function bootstrap() {
       await syncSuperAdmin();
       await seedOrg39LegalEntities();
 
-      scheduleBackups();
-      logger.info("Backup scheduler started (daily at 02:00 UTC)");
     }
   } catch (err) {
     logger.error({ err }, "Bootstrap error");
   }
+
+  // Backups must not depend on any other bootstrap step succeeding.
+  scheduleBackups();
 
   // Guide seed runs after schema creation regardless of bootstrap errors above
   try {

@@ -16,69 +16,11 @@ function getOrgId(req: any) {
 }
 
 // ─── Auto-seed demo data ───────────────────────────────────────────────────────
-async function seedDemoSpa(organizationId: number) {
-  const existing = await db.select({ id: spaServicesTable.id })
-    .from(spaServicesTable)
-    .where(eq(spaServicesTable.organizationId, organizationId))
-    .limit(1);
-  if (existing.length > 0) return;
-
-  const services = await db.insert(spaServicesTable).values([
-    { organizationId, name: "Класичний масаж", category: "massage", durationMinutes: 60, price: "900", description: "Розслаблюючий класичний масаж тіла", tags: ["популярне"], sortOrder: 1 },
-    { organizationId, name: "Гарячі камені", category: "massage", durationMinutes: 90, price: "1400", description: "Масаж гарячими вулканічними каменями", tags: ["преміум"], sortOrder: 2 },
-    { organizationId, name: "Ароматерапія", category: "body", durationMinutes: 60, price: "1100", description: "Масаж з ефірними оліями лаванди та евкаліпту", tags: [], sortOrder: 3 },
-    { organizationId, name: "Джакузі (1 год)", category: "jacuzzi", durationMinutes: 60, price: "500", description: "Приватне джакузі для 1-2 осіб", requiresSpecialist: false, tags: [], sortOrder: 4 },
-    { organizationId, name: "Фінська сауна", category: "sauna", durationMinutes: 120, price: "800", description: "Сауна для компанії до 8 осіб", requiresSpecialist: false, maxGuests: 8, tags: [], sortOrder: 5 },
-    { organizationId, name: "Обгортання тіла", category: "body", durationMinutes: 60, price: "1200", description: "Детокс обгортання з морськими водоростями", tags: ["детокс"], sortOrder: 6 },
-    { organizationId, name: "Масаж обличчя", category: "face", durationMinutes: 45, price: "700", description: "Відновлюючий масаж та догляд за шкірою обличчя", tags: [], sortOrder: 7 },
-    { organizationId, name: "Спортивний масаж", category: "massage", durationMinutes: 60, price: "1000", description: "Глибокий масаж для відновлення після навантажень", tags: ["активний"], sortOrder: 8 },
-  ]).returning();
-
-  const specialists = await db.insert(spaSpecialistsTable).values([
-    { organizationId, firstName: "Олена", lastName: "Коваль", phone: "+380501234567", bio: "Сертифікований масажист, 8 років досвіду", specializations: ["класичний масаж", "ароматерапія", "масаж обличчя"], workDays: [1,2,3,4,5,6], color: "#8b5cf6" },
-    { organizationId, firstName: "Марія", lastName: "Ткаченко", phone: "+380671234568", bio: "Спеціаліст з тайського та спортивного масажу", specializations: ["спортивний масаж", "гарячі камені", "обгортання"], workDays: [1,2,3,4,5], color: "#ec4899" },
-    { organizationId, firstName: "Іван", lastName: "Шевченко", phone: "+380931234569", bio: "Майстер релаксаційних технік та SPA процедур", specializations: ["класичний масаж", "гарячі камені", "спортивний масаж"], workDays: [2,3,4,5,6,0], color: "#06b6d4" },
-  ]).returning();
-
-  const resources = await db.insert(spaResourcesTable).values([
-    { organizationId, name: "Кабінет 1", resourceType: "room", capacity: 1 },
-    { organizationId, name: "Кабінет 2", resourceType: "room", capacity: 1 },
-    { organizationId, name: "Кабінет пар (VIP)", resourceType: "room", capacity: 2 },
-    { organizationId, name: "Джакузі №1", resourceType: "jacuzzi", capacity: 2 },
-    { organizationId, name: "Джакузі №2", resourceType: "jacuzzi", capacity: 2 },
-    { organizationId, name: "Фінська сауна", resourceType: "sauna", capacity: 8 },
-  ]).returning();
-
-  const today = new Date();
-  const fmt = (d: Date) => d.toISOString().slice(0, 10);
-  const addDays = (d: Date, n: number) => { const r = new Date(d); r.setDate(r.getDate() + n); return r; };
-
-  await db.insert(spaAppointmentsTable).values([
-    { organizationId, serviceId: services[0].id, specialistId: specialists[0].id, resourceId: resources[0].id, guestName: "Оксана Мельник", guestPhone: "+380501111111", appointmentDate: fmt(today), startTime: "10:00", endTime: "11:00", durationMinutes: 60, price: "900", status: "confirmed", isHotelGuest: true },
-    { organizationId, serviceId: services[1].id, specialistId: specialists[1].id, resourceId: resources[2].id, guestName: "Андрій Бойко", guestPhone: "+380672222222", appointmentDate: fmt(today), startTime: "12:00", endTime: "13:30", durationMinutes: 90, price: "1400", status: "confirmed", isHotelGuest: true },
-    { organizationId, serviceId: services[3].id, resourceId: resources[3].id, guestName: "Наталія Павленко", guestPhone: "+380933333333", appointmentDate: fmt(today), startTime: "14:00", endTime: "15:00", durationMinutes: 60, price: "500", status: "pending", requiresSpecialist: false } as any,
-    { organizationId, serviceId: services[4].id, resourceId: resources[5].id, guestName: "Родина Коваленко", guestPhone: "+380504444444", appointmentDate: fmt(today), startTime: "16:00", endTime: "18:00", durationMinutes: 120, price: "800", status: "pending" } as any,
-    { organizationId, serviceId: services[0].id, specialistId: specialists[2].id, resourceId: resources[1].id, guestName: "Тетяна Гриценко", guestPhone: "+380675555555", appointmentDate: fmt(addDays(today, 1)), startTime: "11:00", endTime: "12:00", durationMinutes: 60, price: "900", status: "pending" },
-    { organizationId, serviceId: services[7].id, specialistId: specialists[1].id, resourceId: resources[0].id, guestName: "Сергій Мороз", guestPhone: "+380936666666", appointmentDate: fmt(addDays(today, 1)), startTime: "09:00", endTime: "10:00", durationMinutes: 60, price: "1000", status: "pending", isHotelGuest: true },
-  ]);
-
-  await db.insert(spaMembershipsTable).values([
-    { organizationId, guestName: "Ірина Захаренко", guestPhone: "+380507777777", membershipType: "sessions", name: "Абонемент масаж 10 сеансів", sessionsTotal: 10, sessionsUsed: 3, pricePaid: "7500", startsAt: fmt(addDays(today, -30)), expiresAt: fmt(addDays(today, 60)), status: "active", services: [services[0].id] },
-    { organizationId, guestName: "Владислав Петренко", guestPhone: "+380678888888", membershipType: "monthly", name: "Місячний абонемент SPA", sessionsTotal: 20, sessionsUsed: 8, pricePaid: "9000", startsAt: fmt(addDays(today, -15)), expiresAt: fmt(addDays(today, 15)), status: "active" },
-    { organizationId, guestName: "Людмила Харченко", guestPhone: "+380939999999", membershipType: "sessions", name: "Абонемент сауна 5 сеансів", sessionsTotal: 5, sessionsUsed: 5, pricePaid: "3200", startsAt: fmt(addDays(today, -60)), expiresAt: fmt(addDays(today, -1)), status: "expired" },
-  ]);
-
-  await db.insert(spaDayPassesTable).values([
-    { organizationId, guestName: "Катерина Савченко", guestPhone: "+380501010101", guestCount: 2, passDate: fmt(today), price: "600", includes: ["сауна", "джакузі", "басейн"], isActive: true },
-    { organizationId, guestName: "Максим Кравченко", guestPhone: "+380672020202", guestCount: 1, passDate: fmt(addDays(today, 1)), price: "300", includes: ["сауна", "джакузі"], isActive: true },
-  ]);
-}
 
 // ─── SPA Stats ────────────────────────────────────────────────────────────────
 router.get("/stats", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrgId(req);
-    await seedDemoSpa(orgId);
     const today = new Date().toISOString().slice(0, 10);
 
     const [todayAppts, allActive, memberships, dayPasses, revenue] = await Promise.all([
@@ -123,7 +65,6 @@ router.get("/stats", requireAuth, async (req: any, res) => {
 router.get("/services", requireAuth, async (req: any, res) => {
   try {
     const orgId = getOrgId(req);
-    await seedDemoSpa(orgId);
     const services = await db.select().from(spaServicesTable)
       .where(eq(spaServicesTable.organizationId, orgId))
       .orderBy(asc(spaServicesTable.sortOrder), asc(spaServicesTable.id));
