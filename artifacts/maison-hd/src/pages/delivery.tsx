@@ -1,3 +1,4 @@
+import { CloseBillDialog } from "@/components/fb/close-bill-dialog";
 import { useState, useEffect, useCallback } from "react";
 import { AppLayout } from "@/components/layout/app-layout";
 import { useToast } from "@/hooks/use-toast";
@@ -362,6 +363,7 @@ function NewOrderDialog({ open, onClose, categories, menuItems, onCreated }: {
 export default function DeliveryPage() {
   const { toast } = useToast();
   const [orders, setOrders] = useState<Order[]>([]);
+  const [closingBill, setClosingBill] = useState<{ id: number; total: number } | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -402,6 +404,11 @@ export default function DeliveryPage() {
   };
 
   const advance = async (id: number, status: string) => {
+    if (status === "billed") {
+      const order = orders.find(o => o.id === id);
+      setClosingBill({ id, total: Number(order?.totalAmount || 0) });
+      return;
+    }
     try {
       const r = await apiFetch(`/orders/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
       if (!r.ok) throw new Error();
@@ -505,6 +512,18 @@ export default function DeliveryPage() {
         menuItems={menuItems}
         onCreated={load}
       />
+      {closingBill && (
+        <CloseBillDialog
+          orderId={closingBill.id}
+          total={closingBill.total}
+          onClose={() => setClosingBill(null)}
+          onPaid={() => {
+            setOrders(prev => prev.filter(o => o.id !== closingBill.id));
+            toast({ title: `✅ Замовлення #${closingBill.id} оплачено` });
+            setClosingBill(null);
+          }}
+        />
+      )}
     </AppLayout>
   );
 }

@@ -163,9 +163,9 @@ export async function settleOrder(
         `UPDATE cashbox_sessions SET cash_in = cash_in + $1, expected_balance = expected_balance + $1
           WHERE id = (SELECT id FROM cashbox_sessions
                        WHERE organization_id = $2 AND status = 'open'
-                         AND legal_entity_id IS NOT DISTINCT FROM $3
-                       ORDER BY opened_at DESC LIMIT 1)`,
-        [money(payment.cash), orgId, body.legalEntityId || null],
+                         AND ($3::int IS NULL OR legal_entity_id = $3)
+                       ORDER BY (legal_entity_id IS NOT DISTINCT FROM $4) DESC, opened_at DESC LIMIT 1)`,
+        [money(payment.cash), orgId, body.legalEntityId || null, updated.rows[0]?.legal_entity_id ?? null],
       );
     }
     return { order: updated.rows[0], receiptNumber, payment };
@@ -222,12 +222,22 @@ export async function refundOrder(
     const created = await client.query(
       `INSERT INTO fb_orders
          (organization_id, order_type, guest_name, status, total_amount, paid_amount,
-          payment_method, receipt_number, notes, closed_at, opened_at)
-       VALUES ($1,$2,$3,'cancelled',$4,$5,$6,$7,$8,NOW(),NOW()) RETURNING id, receipt_number`,
+          payment_method, receipt_number, notes, closed_at, opened_at,
+          discount_amount, tip_amount, guest_count, outlet_id, legal_entity_id, payment_details)
+       VALUES ($1,$2,$3,'cancelled',$4,$5,$6,$7,$8,NOW(),NOW(),$9,$10,0,$11,$12,$13::jsonb) RETURNING id, receipt_number`,
       [
         orgId, order.order_type, order.guest_name, money(-cents(order.total_amount)), money(-due),
         order.payment_method, returnNumber,
         `ПОВЕРНЕННЯ. Причина: ${reason || "не вказана"}. Оригінал: ${order.receipt_number || orderId}`,
+        money(-cents(order.discount_amount || 0)), money(-cents(order.tip_amount || 0)),
+        order.outlet_id ?? null, order.legal_entity_id ?? null,
+        // Older mixed records may include change in the cash part, so store the net parts.
+        order.payment_method === "mixed"
+          ? JSON.stringify([
+              { method: "cash", amount: -cash / 100 },
+              ...details.filter((p: any) => p.method !== "cash").map((p: any) => ({ method: p.method, amount: -Number(p.amount) })),
+            ])
+          : null,
       ],
     );
     await client.query(

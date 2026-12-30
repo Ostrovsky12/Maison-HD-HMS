@@ -1,3 +1,4 @@
+import { netAmount, salesRows } from "../lib/fb-reporting.js";
 import { Router } from "express";
 import { db } from "@workspace/db";
 import {
@@ -191,10 +192,10 @@ router.get("/overview", requireAuth, async (req: any, res) => {
         )),
 
       // F&B revenue today
-      db.select({ total: sql<string>`COALESCE(SUM(total_amount), 0)` })
+      db.select({ total: sql<string>`COALESCE(SUM(total_amount - COALESCE(discount_amount, 0)), 0)` })
         .from(fbOrdersTable).where(and(
           eq(fbOrdersTable.organizationId, orgId),
-          eq(fbOrdersTable.status, "billed" as any),
+          sql.raw(salesRows("fb_orders")),
           gte(fbOrdersTable.createdAt, today),
         )),
 
@@ -214,7 +215,7 @@ router.get("/overview", requireAuth, async (req: any, res) => {
 
       // F&B revenue this month
       db.execute(
-        sql`SELECT COALESCE(SUM(total_amount), 0) as total FROM fb_orders WHERE organization_id = ${orgId} AND status = 'billed' AND created_at >= ${monthStart}`
+        sql`SELECT COALESCE(SUM(total_amount - COALESCE(discount_amount, 0)), 0) as total FROM fb_orders WHERE organization_id = ${orgId} AND ${sql.raw(salesRows())} AND created_at >= ${monthStart}`
       ),
 
       // SPA revenue this month
@@ -780,7 +781,7 @@ router.get("/owner-dashboard", requireAuth, async (req: any, res) => {
       // Events revenue MTD/YTD
       DB.query(`SELECT COALESCE(SUM(CASE WHEN event_date>=$2 THEN grand_total ELSE 0 END),0) mtd, COALESCE(SUM(CASE WHEN event_date>=$3 THEN grand_total ELSE 0 END),0) ytd FROM events WHERE organization_id=$1 AND status IN ('confirmed','deposit_paid','completed')`, [orgId, monthStart, yearStart]),
       // F&B revenue (orders)
-      DB.query(`SELECT COALESCE(SUM(CASE WHEN fo.created_at>=$2 THEN fo.total_amount ELSE 0 END),0) mtd, COALESCE(SUM(CASE WHEN fo.created_at>=$3 THEN fo.total_amount ELSE 0 END),0) ytd FROM fb_orders fo WHERE fo.organization_id=$1 AND fo.status IN ('served','billed')`, [orgId, monthStart, yearStart]),
+      DB.query(`SELECT COALESCE(SUM(CASE WHEN fo.created_at>=$2 THEN ${netAmount("fo")} ELSE 0 END),0) mtd, COALESCE(SUM(CASE WHEN fo.created_at>=$3 THEN ${netAmount("fo")} ELSE 0 END),0) ytd FROM fb_orders fo WHERE fo.organization_id=$1 AND (fo.status = 'served' OR ${salesRows("fo")})`, [orgId, monthStart, yearStart]),
       // Rental revenue (folio entries tagged as rental)
       DB.query(`SELECT COALESCE(SUM(fe.total_amount),0) mtd FROM folio_entries fe WHERE fe.organization_id=$1 AND fe.entry_type='charge' AND fe.description ILIKE '%рент%' AND fe.created_at>=$2`, [orgId, monthStart]),
       // Folio entries by category

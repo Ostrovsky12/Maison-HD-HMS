@@ -1,3 +1,4 @@
+import { CloseBillDialog } from "@/components/fb/close-bill-dialog";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useLocation } from "wouter";
 import { AppLayout } from "@/components/layout/app-layout";
@@ -97,6 +98,7 @@ export default function FbPage() {
   const [showNewOrder, setShowNewOrder] = useState(false);
   const [newOrderTable, setNewOrderTable] = useState<any>(null);
   const [showAddItem, setShowAddItem] = useState(false);
+  const [closingBill, setClosingBill] = useState<{ id: number; total: number } | null>(null);
   const [showNewItem, setShowNewItem] = useState(false);
   const [statusFilter, setStatusFilter] = useState("open");
   const [typeFilter, setTypeFilter] = useState("all");
@@ -185,6 +187,12 @@ export default function FbPage() {
   const handleOrderClick = async (order: any) => {
     setSelectedOrder(order);
     await loadOrderDetail(order.id);
+  };
+
+  const handleBillPaid = () => {
+    setClosingBill(null); setSelectedOrder(null); setOrderDetail(null);
+    toast({ title: "Рахунок оплачено" });
+    loadTables(); loadStats(); loadOrders();
   };
 
   const handleOrderStatus = async (id: number, status: string) => {
@@ -322,7 +330,7 @@ export default function FbPage() {
                   {ord.status === "in_kitchen" && <Button size="sm" className="bg-green-600 hover:bg-green-700" onClick={() => handleOrderStatus(ord.id, "ready")}>Готово до подачі</Button>}
                   {ord.status === "ready" && <Button size="sm" className="bg-blue-600 hover:bg-blue-700" onClick={() => handleOrderStatus(ord.id, "served")}>Подано гостям</Button>}
                   {["open", "in_kitchen", "ready", "served"].includes(ord.status) && (
-                    <Button size="sm" className="bg-purple-600 hover:bg-purple-700" onClick={() => handleOrderStatus(ord.id, "billed")}>
+                    <Button size="sm" className="bg-purple-600 hover:bg-purple-700" onClick={() => setClosingBill({ id: ord.id, total: parseFloat(ord.totalAmount || 0) })}>
                       <ReceiptText className="h-3.5 w-3.5 mr-1.5" />Закрити рахунок ({parseFloat(ord.totalAmount || 0).toLocaleString()} ₴)
                     </Button>
                   )}
@@ -340,6 +348,7 @@ export default function FbPage() {
           )}
         </div>
 
+        {closingBill && <CloseBillDialog orderId={closingBill.id} total={closingBill.total} onClose={() => setClosingBill(null)} onPaid={handleBillPaid} />}
         <AddItemDialog open={showAddItem} onClose={() => setShowAddItem(false)} items={items} categories={categories}
           onAdd={async (itemId: number, qty: number, notes: string) => {
             const r = await apiFetch(`/orders/${ord.id}/items`, { method: "POST", body: JSON.stringify({ itemId, quantity: qty, notes }) });

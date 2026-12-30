@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@workspace/db", () => ({ pool: {} }));
+import { checkCount, netAmount, paymentBreakdown, salesRows } from "../lib/fb-reporting.js";
 import { mergeOrders, recordBookingPayment, refundOrder, settleOrder, splitOrder } from "../lib/fb-settlement.js";
 
 // Runs on empty copies of the real table definitions in a throwaway schema.
@@ -88,5 +89,19 @@ describe.skipIf(process.env.FB_SETTLEMENT_DB_TEST !== "1")("money operations wit
     await sql(`INSERT INTO "${schema}".bookings(id,total_amount,paid_amount,payment_status) VALUES (9,1000,0,'unpaid')`);
     await Promise.all([recordBookingPayment(9, 300, "cash", null, database), recordBookingPayment(9, 700, "card", null, database)]);
     expect(await one(`SELECT paid_amount::float AS paid, payment_status FROM "${schema}".bookings`)).toEqual({ paid: 1000, payment_status: "paid" });
+  });
+  it("reports net sales and money by method, matching the drawer after a refund", async () => {
+    await settleOrder(1, 1, { discountAmount: 10, tipAmount: 5, payments: [{ method: "cash", amount: 50 }, { method: "card", amount: 45 }] }, database);
+    await settleOrder(1, 2, { paymentMethod: "cash", paidAmount: 100 }, database);
+    const report = async () => {
+      const byMethod = (await sql(paymentBreakdown("o.organization_id = $1"), [1])).rows;
+      const totals = await one(`SELECT ${checkCount()} AS checks, SUM(${netAmount()})::float AS revenue FROM "${schema}".fb_orders WHERE organization_id=1 AND ${salesRows()}`);
+      return { ...totals, ...Object.fromEntries(byMethod.map((r: any) => [r.method, Number(r.amount)])) };
+    };
+    expect(await report()).toEqual({ checks: 2, revenue: 140, cash: 100, card: 45 });
+    await refundOrder(1, 1, "", database);
+    expect(await report()).toEqual({ checks: 2, revenue: 50, cash: 50, card: 0 });
+    const d = await drawer();
+    expect(Number(d.cash_in) - Number(d.cash_out)).toBe(50);
   });
 });

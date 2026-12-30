@@ -902,6 +902,13 @@ function ReportSalesBlock({ byPayment, byOutlet, totals, bgClass = "bg-green-50"
         </div>
       </div>
 
+      {(Number(totals?.tips) > 0 || Number(totals?.refunds) > 0) && (
+        <div className="text-xs text-gray-500 space-y-0.5 px-1">
+          {Number(totals?.tips) > 0 && <div className="flex justify-between"><span>Чайові (понад виручку)</span><span>{Number(totals.tips).toFixed(2)} ₴</span></div>}
+          {Number(totals?.refunds) > 0 && <div className="flex justify-between"><span>Повернення (уже враховані)</span><span>{Number(totals.refunds).toFixed(2)} ₴</span></div>}
+        </div>
+      )}
+
       {hasOutlets && (
         <div>
           <h4 className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-1.5">По точках продажу</h4>

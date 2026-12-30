@@ -8,6 +8,7 @@ import { ConfirmGuestOrderItemsBody } from "@workspace/api-zod";
 import { allocatePositiveFiscalItems, orchestrateFiscalization, isSubmissionEligible } from "../services/prro-orchestrator.js";
 import { submitDocument } from "./prro.js";
 import { isPosterManagedOrder } from "../lib/poster-order-bridge.js";
+import { checkCount, netAmount, paymentBreakdown, receivedAmount, salesRows } from "../lib/fb-reporting.js";
 import { mergeOrders, refundOrder, SettlementError, settleOrder, splitOrder } from "../lib/fb-settlement.js";
 
 const router = Router();
@@ -108,7 +109,8 @@ router.get("/stats", requireAuth, async (req: any, res) => {
     today.setHours(0, 0, 0, 0);
 
     const [todayOrders, allTables, openOrders, topItems] = await Promise.all([
-      db.select({ id: fbOrdersTable.id, status: fbOrdersTable.status, totalAmount: fbOrdersTable.totalAmount })
+      db.select({ id: fbOrdersTable.id, status: fbOrdersTable.status, totalAmount: fbOrdersTable.totalAmount,
+        discountAmount: sql<string>`discount_amount`, receiptNumber: fbOrdersTable.receiptNumber })
         .from(fbOrdersTable)
         .where(and(eq(fbOrdersTable.organizationId, orgId), gte(fbOrdersTable.createdAt, today))),
       db.select({ status: fbTablesTable.status }).from(fbTablesTable).where(eq(fbTablesTable.organizationId, orgId)),
@@ -125,7 +127,8 @@ router.get("/stats", requireAuth, async (req: any, res) => {
     res.json({
       today: {
         orders: todayOrders.length,
-        revenue: todayOrders.filter(o => o.status === "billed").reduce((s, o) => s + parseFloat(o.totalAmount || "0"), 0),
+        revenue: todayOrders.filter(o => o.status === "billed" || String(o.receiptNumber || "").startsWith("RET-"))
+          .reduce((s, o) => s + parseFloat(o.totalAmount || "0") - parseFloat(o.discountAmount || "0"), 0),
         openOrders: todayOrders.filter(o => !["billed", "cancelled"].includes(o.status)).length,
       },
       tables: {
@@ -784,6 +787,9 @@ router.patch("/orders/:id", requireAuth, async (req: any, res) => {
     const orderId = parseInt(req.params.id);
     const { status, paidAmount, staffNotes } = req.body;
     const db_ = (db as any).$client;
+    if (status === "billed" || paidAmount !== undefined) {
+      return res.status(409).json({ error: "Рахунок закривається лише через оплату." });
+    }
     if (status && !["new_guest", "cancelled"].includes(status)) {
       const pending = (await db_.query(`SELECT id FROM fb_orders WHERE id=$1 AND organization_id=$2 AND status='new_guest'`,
         [orderId, orgId])).rows.length;
@@ -796,16 +802,15 @@ router.patch("/orders/:id", requireAuth, async (req: any, res) => {
 
     if (status) {
       setClauses.push(`status = $${idx++}`); vals.push(status);
-      if (["billed", "cancelled"].includes(status)) { setClauses.push(`closed_at = NOW()`); }
+      if (status === "cancelled") { setClauses.push(`closed_at = NOW()`); }
     }
-    if (paidAmount !== undefined) { setClauses.push(`paid_amount = $${idx++}`); vals.push(paidAmount); }
     if (staffNotes !== undefined) { setClauses.push(`staff_notes = $${idx++}`); vals.push(staffNotes); }
 
     vals.push(orderId); vals.push(orgId);
     const { rows: [order] } = await db_.query(
       `UPDATE fb_orders SET ${setClauses.join(", ")}
        WHERE id = $${idx++} AND organization_id = $${idx++}
-         ${status || paidAmount !== undefined ? "AND status NOT IN ('billed','cancelled')" : ""}
+         ${status ? "AND status NOT IN ('billed','cancelled')" : ""}
        RETURNING id, table_id, status, closed_at, total_amount, paid_amount, order_type, guest_name`,
       vals
     );
@@ -1085,24 +1090,18 @@ router.get("/cashbox/report", requireAuth, async (req: any, res) => {
     const date = String(req.query.date || new Date().toISOString().split("T")[0]);
     const db_ = (db as any).$client;
     const orders = await db_.query(
-      `SELECT payment_method, COUNT(*)::int AS cnt,
-              COALESCE(SUM(total_amount), 0)::numeric AS total,
-              COALESCE(SUM(discount_amount), 0)::numeric AS discounts
-       FROM fb_orders
-       WHERE organization_id = $1 AND status = 'billed'
-         AND DATE(closed_at) = $2::date
-       GROUP BY payment_method`, [orgId, date]
+      paymentBreakdown(`o.organization_id = $1 AND DATE(o.closed_at) = $2::date`), [orgId, date]
     );
     const totals = await db_.query(
-      `SELECT COUNT(*)::int AS orders, COALESCE(SUM(total_amount),0)::numeric AS revenue,
+      `SELECT ${checkCount()} AS orders, COALESCE(SUM(${netAmount()}),0)::numeric AS revenue,
               COALESCE(SUM(discount_amount),0)::numeric AS discounts,
-              COALESCE(AVG(total_amount),0)::numeric AS avg_check
-       FROM fb_orders WHERE organization_id = $1 AND status = 'billed' AND DATE(closed_at) = $2::date`,
+              COALESCE(AVG(${netAmount()}) FILTER (WHERE status = 'billed'),0)::numeric AS avg_check
+       FROM fb_orders WHERE organization_id = $1 AND ${salesRows()} AND DATE(closed_at) = $2::date`,
       [orgId, date]
     );
     res.json({
       date,
-      byPaymentMethod: orders.rows,
+      byPaymentMethod: orders.rows.map((r: any) => ({ payment_method: r.method, cnt: r.cnt, total: r.amount })),
       totals: totals.rows[0],
     });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
@@ -1154,25 +1153,25 @@ router.get("/cashbox/x-report", requireAuth, async (req: any, res) => {
     const session = sess.rows[0];
     const [byPayR, totR, byOutletR] = await Promise.all([
       db_.query(
-        `SELECT payment_method AS method, COUNT(*)::int AS cnt, COALESCE(SUM(total_amount),0)::numeric AS amount
-         FROM fb_orders WHERE organization_id=$1 AND status='billed' AND closed_at >= $2
-         GROUP BY payment_method ORDER BY amount DESC`, [orgId, session.opened_at]
+        paymentBreakdown(`o.organization_id=$1 AND o.closed_at >= $2`), [orgId, session.opened_at]
       ),
       db_.query(
-        `SELECT COUNT(*)::int AS checks, COALESCE(SUM(total_amount),0)::numeric AS revenue,
+        `SELECT ${checkCount()} AS checks, COALESCE(SUM(${netAmount()}),0)::numeric AS revenue,
+                COALESCE(SUM(tip_amount),0)::numeric AS tips,
+                COALESCE(-SUM(${receivedAmount()}) FILTER (WHERE status <> 'billed'),0)::numeric AS refunds,
                 COALESCE(SUM(guest_count),0)::int AS guests
-         FROM fb_orders WHERE organization_id=$1 AND status='billed' AND closed_at >= $2`,
+         FROM fb_orders WHERE organization_id=$1 AND ${salesRows()} AND closed_at >= $2`,
         [orgId, session.opened_at]
       ),
       db_.query(
         `SELECT COALESCE(o.name, 'Без точки') AS outlet_name,
                 COALESCE(o.icon, '🍽') AS outlet_icon,
                 COALESCE(o.color, '#6b7280') AS outlet_color,
-                COUNT(*)::int AS cnt,
-                COALESCE(SUM(r.total_amount),0)::numeric AS amount
+                ${checkCount("r")} AS cnt,
+                COALESCE(SUM(${netAmount("r")}),0)::numeric AS amount
          FROM fb_orders r
          LEFT JOIN fb_outlets o ON o.id = r.outlet_id
-         WHERE r.organization_id=$1 AND r.status='billed' AND r.closed_at >= $2
+         WHERE r.organization_id=$1 AND ${salesRows("r")} AND r.closed_at >= $2
          GROUP BY o.id, o.name, o.icon, o.color
          ORDER BY amount DESC`, [orgId, session.opened_at]
       ),
@@ -1204,17 +1203,16 @@ router.get("/cashbox/y-report", requireAuth, async (req: any, res) => {
       const endAt = session.closed_at || new Date().toISOString();
       const [byPayR, totR, byOutletR] = await Promise.all([
         db_.query(
-          `SELECT payment_method AS method, COUNT(*)::int AS cnt, COALESCE(SUM(total_amount),0)::numeric AS amount
-           FROM fb_orders WHERE organization_id=$1 AND status='billed'
-             AND closed_at BETWEEN $2 AND $3
-           GROUP BY payment_method ORDER BY amount DESC`,
+          paymentBreakdown(`o.organization_id=$1 AND o.closed_at BETWEEN $2 AND $3`),
           [orgId, session.opened_at, endAt]
         ),
         db_.query(
-          `SELECT COUNT(*)::int AS checks, COALESCE(SUM(total_amount),0)::numeric AS revenue,
+          `SELECT ${checkCount()} AS checks, COALESCE(SUM(${netAmount()}),0)::numeric AS revenue,
+                COALESCE(SUM(tip_amount),0)::numeric AS tips,
+                COALESCE(-SUM(${receivedAmount()}) FILTER (WHERE status <> 'billed'),0)::numeric AS refunds,
                   COALESCE(SUM(guest_count),0)::int AS guests,
                   COALESCE(SUM(discount_amount),0)::numeric AS discounts
-           FROM fb_orders WHERE organization_id=$1 AND status='billed'
+           FROM fb_orders WHERE organization_id=$1 AND ${salesRows()}
              AND closed_at BETWEEN $2 AND $3`,
           [orgId, session.opened_at, endAt]
         ),
@@ -1222,11 +1220,11 @@ router.get("/cashbox/y-report", requireAuth, async (req: any, res) => {
           `SELECT COALESCE(o.name, 'Без точки') AS outlet_name,
                   COALESCE(o.icon, '🍽') AS outlet_icon,
                   COALESCE(o.color, '#6b7280') AS outlet_color,
-                  COUNT(*)::int AS cnt,
-                  COALESCE(SUM(r.total_amount),0)::numeric AS amount
+                  ${checkCount("r")} AS cnt,
+                  COALESCE(SUM(${netAmount("r")}),0)::numeric AS amount
            FROM fb_orders r
            LEFT JOIN fb_outlets o ON o.id = r.outlet_id
-           WHERE r.organization_id=$1 AND r.status='billed'
+           WHERE r.organization_id=$1 AND ${salesRows("r")}
              AND r.closed_at BETWEEN $2 AND $3
            GROUP BY o.id, o.name, o.icon, o.color
            ORDER BY amount DESC`,
@@ -1247,26 +1245,25 @@ router.get("/cashbox/periodic-report", requireAuth, async (req: any, res) => {
     const db_ = (db as any).$client;
     const [byPayR, totR, byDayR, byOutletR] = await Promise.all([
       db_.query(
-        `SELECT payment_method AS method, COUNT(*)::int AS cnt, COALESCE(SUM(total_amount),0)::numeric AS amount
-         FROM fb_orders WHERE organization_id=$1 AND status='billed'
-           AND DATE(closed_at) BETWEEN $2 AND $3
-         GROUP BY payment_method ORDER BY amount DESC`,
+        paymentBreakdown(`o.organization_id=$1 AND DATE(o.closed_at) BETWEEN $2 AND $3`),
         [orgId, from, to]
       ),
       db_.query(
-        `SELECT COUNT(*)::int AS checks, COALESCE(SUM(total_amount),0)::numeric AS revenue,
+        `SELECT ${checkCount()} AS checks, COALESCE(SUM(${netAmount()}),0)::numeric AS revenue,
+                COALESCE(SUM(tip_amount),0)::numeric AS tips,
+                COALESCE(-SUM(${receivedAmount()}) FILTER (WHERE status <> 'billed'),0)::numeric AS refunds,
                 COALESCE(SUM(guest_count),0)::int AS guests,
                 COALESCE(SUM(discount_amount),0)::numeric AS discounts,
-                COALESCE(AVG(total_amount),0)::numeric AS avg_check
-         FROM fb_orders WHERE organization_id=$1 AND status='billed'
+                COALESCE(AVG(${netAmount()}) FILTER (WHERE status = 'billed'),0)::numeric AS avg_check
+         FROM fb_orders WHERE organization_id=$1 AND ${salesRows()}
            AND DATE(closed_at) BETWEEN $2 AND $3`,
         [orgId, from, to]
       ),
       db_.query(
         `SELECT DATE(closed_at) AS day,
-                COUNT(*)::int AS checks,
-                COALESCE(SUM(total_amount),0)::numeric AS revenue
-         FROM fb_orders WHERE organization_id=$1 AND status='billed'
+                ${checkCount()} AS checks,
+                COALESCE(SUM(${netAmount()}),0)::numeric AS revenue
+         FROM fb_orders WHERE organization_id=$1 AND ${salesRows()}
            AND DATE(closed_at) BETWEEN $2 AND $3
          GROUP BY DATE(closed_at) ORDER BY day ASC`,
         [orgId, from, to]
@@ -1275,11 +1272,11 @@ router.get("/cashbox/periodic-report", requireAuth, async (req: any, res) => {
         `SELECT COALESCE(o.name, 'Без точки') AS outlet_name,
                 COALESCE(o.icon, '🍽') AS outlet_icon,
                 COALESCE(o.color, '#6b7280') AS outlet_color,
-                COUNT(*)::int AS cnt,
-                COALESCE(SUM(r.total_amount),0)::numeric AS amount
+                ${checkCount("r")} AS cnt,
+                COALESCE(SUM(${netAmount("r")}),0)::numeric AS amount
          FROM fb_orders r
          LEFT JOIN fb_outlets o ON o.id = r.outlet_id
-         WHERE r.organization_id=$1 AND r.status='billed'
+         WHERE r.organization_id=$1 AND ${salesRows("r")}
            AND DATE(r.closed_at) BETWEEN $2 AND $3
          GROUP BY o.id, o.name, o.icon, o.color
          ORDER BY amount DESC`,
@@ -2152,34 +2149,28 @@ router.get("/analytics/overview", requireAuth, async (req: any, res) => {
     const [kpiR, chartR, payR] = await Promise.all([
       db_.query(
         `SELECT
-           COALESCE(SUM(total_amount),0)::numeric    AS revenue,
-           0::numeric                                 AS discounts,
-           0::numeric                                 AS tips,
-           COUNT(*)::int                              AS checks,
+           COALESCE(SUM(${netAmount()}),0)::numeric AS revenue,
+           COALESCE(SUM(discount_amount),0)::numeric AS discounts,
+           COALESCE(SUM(tip_amount),0)::numeric AS tips,
+           ${checkCount()} AS checks,
            COALESCE(SUM(guest_count),0)::int          AS guests
          FROM fb_orders
-         WHERE organization_id=$1 AND status IN ${CLOSED}
+         WHERE organization_id=$1 AND ${salesRows()}
            AND DATE(closed_at) BETWEEN $2 AND $3`,
         [orgId, from, to]
       ),
       db_.query(
         `SELECT DATE(closed_at)::text AS date,
-                COUNT(*)::int                    AS checks,
-                COALESCE(SUM(total_amount),0)::numeric AS revenue
+                ${checkCount()} AS checks,
+                COALESCE(SUM(${netAmount()}),0)::numeric AS revenue
          FROM fb_orders
-         WHERE organization_id=$1 AND status IN ${CLOSED}
+         WHERE organization_id=$1 AND ${salesRows()}
            AND DATE(closed_at) BETWEEN $2 AND $3
          GROUP BY DATE(closed_at) ORDER BY DATE(closed_at)`,
         [orgId, from, to]
       ),
       db_.query(
-        `SELECT payment_method AS method,
-                COUNT(*)::int AS cnt,
-                COALESCE(SUM(total_amount),0)::numeric AS amount
-         FROM fb_orders
-         WHERE organization_id=$1 AND status IN ${CLOSED}
-           AND DATE(closed_at) BETWEEN $2 AND $3
-         GROUP BY payment_method ORDER BY amount DESC`,
+        paymentBreakdown(`o.organization_id=$1 AND DATE(o.closed_at) BETWEEN $2 AND $3`),
         [orgId, from, to]
       ),
     ]);
@@ -2265,6 +2256,7 @@ router.get("/analytics/products", requireAuth, async (req: any, res) => {
        LEFT JOIN fb_items fi ON fi.id = oi.item_id
        LEFT JOIN fb_categories fc ON fc.id = fi.category_id
        WHERE o.organization_id=$1 AND o.status IN ${CLOSED}
+         AND COALESCE(o.notes,'') NOT LIKE '%[ПОВЕРНЕНО]%'
          AND DATE(o.closed_at) BETWEEN $2 AND $3
          AND oi.status != 'cancelled'
        GROUP BY oi.item_id, oi.name, fc.name
@@ -2293,6 +2285,7 @@ router.get("/analytics/categories", requireAuth, async (req: any, res) => {
        LEFT JOIN fb_items fi ON fi.id = oi.item_id
        LEFT JOIN fb_categories fc ON fc.id = fi.category_id
        WHERE o.organization_id=$1 AND o.status IN ${CLOSED}
+         AND COALESCE(o.notes,'') NOT LIKE '%[ПОВЕРНЕНО]%'
          AND DATE(o.closed_at) BETWEEN $2 AND $3
          AND oi.status != 'cancelled'
        GROUP BY fc.id, fc.name
@@ -2322,6 +2315,7 @@ router.get("/analytics/abc", requireAuth, async (req: any, res) => {
        LEFT JOIN fb_items fi ON fi.id = oi.item_id
        LEFT JOIN fb_categories fc ON fc.id = fi.category_id
        WHERE o.organization_id=$1 AND o.status IN ${CLOSED}
+         AND COALESCE(o.notes,'') NOT LIKE '%[ПОВЕРНЕНО]%'
          AND DATE(o.closed_at) BETWEEN $2 AND $3
          AND oi.status != 'cancelled'
        GROUP BY oi.item_id, oi.name, fc.name
@@ -2370,14 +2364,14 @@ router.get("/cashbox/sessions/history", requireAuth, async (req: any, res) => {
       `SELECT cs.*,
               u.name  AS cashier_name,
               le.name AS entity_name,
-              (SELECT COUNT(*)::int FROM fb_orders o
+              (SELECT ${checkCount("o")} FROM fb_orders o
                WHERE o.organization_id = cs.organization_id
-                 AND o.status IN ${CLOSED}
+                 AND ${salesRows("o")}
                  AND o.closed_at BETWEEN cs.opened_at AND COALESCE(cs.closed_at, NOW())
               ) AS checks,
-              (SELECT COALESCE(SUM(o.total_amount),0)::numeric FROM fb_orders o
+              (SELECT COALESCE(SUM(${netAmount("o")}),0)::numeric FROM fb_orders o
                WHERE o.organization_id = cs.organization_id
-                 AND o.status IN ${CLOSED}
+                 AND ${salesRows("o")}
                  AND o.closed_at BETWEEN cs.opened_at AND COALESCE(cs.closed_at, NOW())
               ) AS revenue
        FROM cashbox_sessions cs
@@ -2426,11 +2420,11 @@ router.post("/analytics/ai-report", requireAuth, async (req: any, res) => {
     // Gather analytics context in parallel
     const [overviewR, productsR, categoriesR, hoursR] = await Promise.all([
       db_.query(
-        `SELECT COALESCE(SUM(total_amount),0)::numeric AS revenue,
-                COUNT(*)::int AS checks,
+        `SELECT COALESCE(SUM(${netAmount()}),0)::numeric AS revenue,
+                ${checkCount()} AS checks,
                 COALESCE(SUM(guest_count),0)::int AS guests,
                 CASE WHEN COUNT(*)>0 THEN (SUM(total_amount)/COUNT(*))::numeric ELSE 0 END AS avg_check
-         FROM fb_orders WHERE organization_id=$1 AND status IN ${CLOSED} AND DATE(closed_at) BETWEEN $2 AND $3`,
+         FROM fb_orders WHERE organization_id=$1 AND ${salesRows()} AND DATE(closed_at) BETWEEN $2 AND $3`,
         [orgId, from, to]
       ),
       db_.query(
@@ -2442,6 +2436,7 @@ router.post("/analytics/ai-report", requireAuth, async (req: any, res) => {
          LEFT JOIN fb_items fi ON fi.id = oi.item_id
          LEFT JOIN fb_categories fc ON fc.id = fi.category_id
          WHERE o.organization_id=$1 AND o.status IN ${CLOSED}
+         AND COALESCE(o.notes,'') NOT LIKE '%[ПОВЕРНЕНО]%'
            AND DATE(o.closed_at) BETWEEN $2 AND $3 AND oi.status!='cancelled'
          GROUP BY oi.name, fc.name ORDER BY revenue DESC LIMIT 20`,
         [orgId, from, to]
@@ -2455,14 +2450,15 @@ router.post("/analytics/ai-report", requireAuth, async (req: any, res) => {
          LEFT JOIN fb_items fi ON fi.id = oi.item_id
          LEFT JOIN fb_categories fc ON fc.id = fi.category_id
          WHERE o.organization_id=$1 AND o.status IN ${CLOSED}
+         AND COALESCE(o.notes,'') NOT LIKE '%[ПОВЕРНЕНО]%'
            AND DATE(o.closed_at) BETWEEN $2 AND $3 AND oi.status!='cancelled'
          GROUP BY fc.name ORDER BY revenue DESC LIMIT 10`,
         [orgId, from, to]
       ),
       db_.query(
-        `SELECT EXTRACT(HOUR FROM closed_at)::int AS hour, COUNT(*)::int AS checks,
-                SUM(total_amount)::numeric AS revenue
-         FROM fb_orders WHERE organization_id=$1 AND status IN ${CLOSED}
+        `SELECT EXTRACT(HOUR FROM closed_at)::int AS hour, ${checkCount()} AS checks,
+                SUM(${netAmount()})::numeric AS revenue
+         FROM fb_orders WHERE organization_id=$1 AND ${salesRows()}
            AND DATE(closed_at) BETWEEN $2 AND $3
          GROUP BY hour ORDER BY hour`,
         [orgId, from, to]
