@@ -8,6 +8,7 @@ import { ConfirmGuestOrderItemsBody } from "@workspace/api-zod";
 import { allocatePositiveFiscalItems, orchestrateFiscalization, isSubmissionEligible } from "../services/prro-orchestrator.js";
 import { submitDocument } from "./prro.js";
 import { isPosterManagedOrder } from "../lib/poster-order-bridge.js";
+import { notesWithModifiers, resolveModifiers } from "../lib/fb-modifiers.js";
 import { deductStockForOrder } from "../lib/fb-stock.js";
 import { checkCount, netAmount, paymentBreakdown, receivedAmount, salesRows } from "../lib/fb-reporting.js";
 import { mergeOrders, refundOrder, SettlementError, settleOrder, splitOrder } from "../lib/fb-settlement.js";
@@ -723,7 +724,7 @@ router.get("/orders/:id", requireAuth, async (req: any, res) => {
        ORDER BY oi.created_at ASC`, [orderId]
     );
 
-    res.json({ order, items: itemsRow.rows, posterManaged: await isPosterManagedOrder(orgId, orderId) });
+    res.json({ order, items: itemsRow.rows.map((i: any) => ({ ...i, notes: notesWithModifiers(i.notes, i.modifiers) })), posterManaged: await isPosterManagedOrder(orgId, orderId) });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
@@ -874,17 +875,23 @@ router.post("/orders/:id/items", requireAuth, async (req: any, res) => {
       if (!rows.length) return res.status(404).json({ error: "Страву не знайдено" });
       name = rows[0].name; price = rows[0].price;
     } else {
+      if (req.body.modifiers?.length) return res.status(400).json({ error: "Добавки доступні лише для страв із меню." });
       name = req.body.name; price = req.body.price;
     }
 
     const qty = Number(quantity ?? 1);
-    if (!Number.isInteger(qty) || qty <= 0 || qty > 100 || !name || !Number.isFinite(Number(price)) || Number(price) < 0) return res.status(400).json({ error: "Перевірте назву, ціну та кількість страви." });
+    // Half and quarter portions are stored with two decimals.
+    if (!(qty >= 0.01) || qty > 100 || Math.abs(qty * 100 - Math.round(qty * 100)) > 1e-9 || !name || !Number.isFinite(Number(price)) || Number(price) < 0) return res.status(400).json({ error: "Перевірте назву, ціну та кількість страви." });
+    const modifiers = itemId ? await resolveModifiers(client, orgId, parseInt(itemId), req.body.modifiers) : [];
+    price = (parseFloat(price) + modifiers.reduce((sum, m) => sum + m.priceDelta, 0)).toFixed(2);
+    if (Number(price) < 0) return res.status(400).json({ error: "Ціна з добавками не може бути від’ємною." });
     const total = (parseFloat(price) * qty).toFixed(2);
 
     const { rows: [orderItem] } = await client.query(
-      `INSERT INTO fb_order_items (order_id, item_id, organization_id, name, price, quantity, total_price, notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [orderId, itemId || null, orgId, name, price, qty, total, notes || null]
+      `INSERT INTO fb_order_items (order_id, item_id, organization_id, name, price, quantity, total_price, notes, modifiers)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+      [orderId, itemId || null, orgId, name, price, qty, total, notes || null,
+       modifiers.length ? JSON.stringify(modifiers) : null]
     );
 
     // Recalc order total
@@ -902,7 +909,7 @@ router.post("/orders/:id/items", requireAuth, async (req: any, res) => {
 
     await client.query("COMMIT"); transaction = false;
     return res.json({ item: orderItem, newTotal });
-  } catch { return res.status(500).json({ error: "Не вдалося додати страву." }); }
+  } catch (e: any) { return sendSettlementError(res, e, "Не вдалося додати страву."); }
   finally {
     if (transaction) await client.query("ROLLBACK").catch(() => {});
     client.release();
@@ -918,6 +925,7 @@ router.get("/kitchen", requireAuth, async (req: any, res) => {
       itemName: fbOrderItemsTable.name,
       itemStatus: fbOrderItemsTable.status,
       itemNotes: fbOrderItemsTable.notes,
+      modifiers: fbOrderItemsTable.modifiers,
       quantity: fbOrderItemsTable.quantity,
       sentAt: fbOrderItemsTable.sentAt,
       createdAt: fbOrderItemsTable.createdAt,
@@ -952,7 +960,7 @@ router.get("/kitchen", requireAuth, async (req: any, res) => {
           items: [],
         };
       }
-      grouped[item.orderId].items.push(item);
+      grouped[item.orderId].items.push({ ...item, itemNotes: notesWithModifiers(item.itemNotes, item.modifiers) });
     }
     res.json({ orders: Object.values(grouped) });
   } catch (e: any) { res.status(500).json({ error: e.message }); }

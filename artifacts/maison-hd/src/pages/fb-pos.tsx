@@ -1,3 +1,4 @@
+import { useModifierPicker, type ChosenModifier } from "@/components/fb/modifier-picker";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { AppLayout } from "@/components/layout/app-layout";
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,7 @@ import { uk } from "date-fns/locale";
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const API = BASE.replace(/\/maison-hd$/, "") + "/api";
 const token = () => localStorage.getItem("hms_token") || "";
+const loadModifierGroups = async (itemId: number) => (await apiFetch(`/fb/modifier-groups?itemId=${itemId}`)).json();
 const apiFetch = (path: string, opts: RequestInit = {}) =>
   fetch(API + path, {
     ...opts,
@@ -33,7 +35,7 @@ type Session = { id: number; cashbox_name: string; opening_balance: number; expe
 type Table   = { id: number; table_number: string; section: string; capacity: number; status: string; current_order_id?: number };
 type Category = { id: number; name: string; icon?: string; sort_order: number };
 type MenuItem = { id: number; name: string; price: number; category_id: number; is_available: boolean; description?: string; is_alcohol?: boolean; excise_per_unit?: number; image_url?: string };
-type OrderItem = { id?: number; item_id: number; name: string; price: number; quantity: number; total_price: number; notes?: string; is_alcohol?: boolean; excise_per_unit?: number };
+type OrderItem = { id?: number; item_id: number; name: string; price: number; quantity: number; total_price: number; notes?: string; is_alcohol?: boolean; excise_per_unit?: number; modifiers?: ChosenModifier[] };
 type Order = { id: number; table_id?: number; order_type: string; guest_name?: string; status: string; total_amount: number; items?: OrderItem[] };
 type LegalEntity = { id: number; name: string; short_name?: string; type: string; is_default?: boolean; handles_alcohol?: boolean };
 
@@ -1074,17 +1076,18 @@ export default function FbPosPage() {
   const selectTable = async (table: Table) => {
     setSelectedTable(table);
     setTab("menu");
-    if (table.current_order_id) {
-      const r = await apiFetch(`/fb/orders/${table.current_order_id}`).then(r => r.json());
+    const openOrderId = table.current_order_id ?? (table as any).currentOrderId;
+    if (openOrderId) {
+      const r = await apiFetch(`/fb/orders/${openOrderId}`).then(r => r.json());
       if (r.order) {
         setCurrentOrder(r.order);
-        setOrderItems((r.order.items || []).map((i: any) => ({
-          id: i.id, item_id: i.item_id, name: i.name,
-          price: Number(i.price), quantity: i.quantity, total_price: Number(i.total_price),
+        setOrderItems((r.items || []).filter((i: any) => i.status !== "cancelled").map((i: any) => ({
+          id: i.id, item_id: i.item_id, name: i.name, notes: i.notes || undefined,
+          price: Number(i.price), quantity: Number(i.quantity), total_price: Number(i.total_price),
           is_alcohol: !!i.is_alcohol, excise_per_unit: parseFloat(i.excise_per_unit) || 0,
         })));
-        setGuestName(r.order.guest_name || "");
-        setGuestCount(r.order.guest_count || 1);
+        setGuestName(r.order.guestName || "");
+        setGuestCount(r.order.guestCount || 1);
       }
     } else {
       setCurrentOrder(null);
@@ -1100,12 +1103,17 @@ export default function FbPosPage() {
     setPortionItem(item);
   };
 
-  const confirmAddItem = (item: MenuItem, qty: number) => {
+  const { pick, dialog: modifierDialog } = useModifierPicker(loadModifierGroups);
+
+  const confirmAddItem = async (item: MenuItem, qty: number) => {
     setPortionItem(null);
+    const modifiers = await pick(item.id, item.name);
+    if (!modifiers) return;
+    const price = Number(item.price) + modifiers.reduce((sum, m) => sum + m.priceDelta, 0);
     setOrderItems(prev => {
       // Merge only when qty=1 and same item already in cart
       if (qty === 1) {
-        const existing = prev.find(i => i.item_id === item.id && !i.id);
+        const existing = prev.find(i => i.item_id === item.id && !i.id && !modifiers.length && !i.modifiers?.length);
         if (existing) {
           return prev.map(i => i === existing
             ? { ...i, quantity: i.quantity + 1, total_price: (i.quantity + 1) * i.price }
@@ -1115,8 +1123,8 @@ export default function FbPosPage() {
       }
       // Fractional or new line
       return [...prev, {
-        item_id: item.id, name: item.name, price: Number(item.price),
-        quantity: qty, total_price: Number(item.price) * qty,
+        item_id: item.id, name: item.name, price, modifiers,
+        quantity: qty, total_price: price * qty,
         is_alcohol: !!item.is_alcohol, excise_per_unit: Number(item.excise_per_unit) || 0,
       }];
     });
@@ -1153,20 +1161,28 @@ export default function FbPosPage() {
         setCurrentOrder(d.order);
       }
       // Add items
-      for (const item of orderItems.filter(i => !i.id)) {
-        await apiFetch(`/fb/orders/${orderId}/items`, {
+      const unsent = orderItems.filter(i => !i.id);
+      let sent = 0, failure = "";
+      for (const item of unsent) {
+        const r = await apiFetch(`/fb/orders/${orderId}/items`, {
           method: "POST",
-          body: JSON.stringify({ itemId: item.item_id, name: item.name, price: item.price, quantity: item.quantity }),
+          body: JSON.stringify({ itemId: item.item_id, name: item.name, price: item.price, quantity: item.quantity, modifiers: item.modifiers }),
         });
+        if (!r.ok) { failure = (await r.json().catch(() => ({}))).error || "Не вдалося додати страву."; break; }
+        sent++;
       }
-      // Reload order
+      // Reload order; lines that were not accepted stay in the cart.
       const r2 = await apiFetch(`/fb/orders/${orderId}`).then(r => r.json());
       setCurrentOrder(r2.order);
-      setOrderItems((r2.order?.items || []).map((i: any) => ({
-        id: i.id, item_id: i.item_id, name: i.name,
-        price: Number(i.price), quantity: i.quantity, total_price: Number(i.total_price),
-      })));
-      toast({ title: "Замовлення збережено", description: `Чек #${orderId}` });
+      setOrderItems([
+        ...(r2.items || []).filter((i: any) => i.status !== "cancelled").map((i: any) => ({
+          id: i.id, item_id: i.item_id, name: i.name, notes: i.notes || undefined,
+          price: Number(i.price), quantity: Number(i.quantity), total_price: Number(i.total_price),
+        })),
+        ...unsent.slice(sent),
+      ]);
+      if (failure) toast({ title: "Не всі страви збережено", description: failure, variant: "destructive" });
+      else toast({ title: "Замовлення збережено", description: `Чек #${orderId}` });
       load();
     } finally { setLoading(false); }
   };
@@ -1389,6 +1405,9 @@ export default function FbPosPage() {
                 <div key={`${item.item_id}-${idx}`} className="flex items-center gap-3 bg-white/4 rounded-xl px-3 py-2.5 border border-white/6">
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-white/85 truncate">{item.name}</p>
+                    {(item.modifiers?.length || item.notes) && (
+                      <p className="text-[10px] text-emerald-400/80 truncate">{item.modifiers?.length ? `+ ${item.modifiers.map(m => m.optionName).join(", ")}` : item.notes}</p>
+                    )}
                     <div className="flex items-center gap-2">
                       <p className="text-xs text-white/30">{fmt(item.price)} / шт</p>
                       {item.quantity !== 1 && item.quantity !== Math.floor(item.quantity) && (
@@ -1526,6 +1545,7 @@ export default function FbPosPage() {
           onClose={() => setShowMerge(false)}
         />
       )}
+      {modifierDialog}
       {portionItem && (
         <PortionPickerDialog
           item={portionItem}

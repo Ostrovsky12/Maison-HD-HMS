@@ -35,3 +35,4 @@
 - [Canvas action contract](canvas-runtime-actions.md) — live actions use type and nested shape; automatic placement needs names and shapeIds.
 - [Product completion goal](product-completion-goal.md) — повна готовність multi-tenant SaaS за продуктовою картою; спершу безпека й гроші.
 - [Legacy bootstrap fragility](legacy-bootstrap-fragility.md) — startup stops on old drift; keep backups and new DDL independent, verify in DB.
+- [F&B API field casing](fb-api-field-casing.md) — silent empty F&B screens usually mean snake_case responses read as camelCase

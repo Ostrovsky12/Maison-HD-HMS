@@ -1,3 +1,4 @@
+import { useModifierPicker } from "@/components/fb/modifier-picker";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { AppLayout } from "@/components/layout/app-layout";
 import {
@@ -473,6 +474,8 @@ ${cfg.footer_text ? `<hr/><div class="c sm">${cfg.footer_text}</div>` : ""}
   win.document.close();
 }
 
+const loadModifierGroups = (itemId: number) => apiFetch(`/modifier-groups?itemId=${itemId}`);
+
 // ─── Add Item Modal (full menu with categories) ────────────────────────────────
 function AddItemModal({ orderId, onClose, onDone }: { orderId: number; onClose: () => void; onDone: () => void }) {
   const [categories, setCategories] = useState<any[]>([]);
@@ -503,12 +506,16 @@ function AddItemModal({ orderId, onClose, onDone }: { orderId: number; onClose: 
   function getQty(id: number) { return qtys[id] ?? 1; }
   function setQty(id: number, v: number) { setQtys(q => ({ ...q, [id]: Math.max(1, v) })); }
 
+  const { pick, dialog: modifierDialog } = useModifierPicker(loadModifierGroups);
+
   async function handleAdd(item: any) {
+    const modifiers = await pick(item.id, item.name);
+    if (!modifiers) return;
     setAdding(item.id);
     try {
       await apiFetch(`/orders/${orderId}/items`, {
         method: "POST",
-        body: JSON.stringify({ itemId: item.id, quantity: getQty(item.id) }),
+        body: JSON.stringify({ itemId: item.id, quantity: getQty(item.id), modifiers }),
       });
       setJustAdded(s => { const n = new Set(s); n.add(item.id); return n; });
       setTimeout(() => setJustAdded(s => { const n = new Set(s); n.delete(item.id); return n; }), 2000);
@@ -519,6 +526,7 @@ function AddItemModal({ orderId, onClose, onDone }: { orderId: number; onClose: 
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 flex flex-col">
+      {modifierDialog}
       <div className="bg-white flex flex-col flex-1 overflow-hidden">
 
         {/* Header */}

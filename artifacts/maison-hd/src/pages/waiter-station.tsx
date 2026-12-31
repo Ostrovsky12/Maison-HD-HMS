@@ -2,6 +2,7 @@
  * Waiter Station v2 — Станція офіціанта / бармена / касира
  * Оптимізовано для швидкого введення замовлень
  */
+import { useModifierPicker, type ChosenModifier } from "@/components/fb/modifier-picker";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { AppLayout } from "@/components/layout/app-layout";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -21,11 +22,25 @@ import { uk } from "date-fns/locale";
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const API  = BASE.replace(/\/maison-hd$/, "") + "/api";
 const tok  = () => localStorage.getItem("hms_token") || "";
+const loadModifierGroups = async (itemId: number) => (await apiFetch(`/fb/modifier-groups?itemId=${itemId}`)).json();
 const apiFetch = (path: string, opts: RequestInit = {}) =>
   fetch(API + path, {
     ...opts,
     headers: { Authorization: `Bearer ${tok()}`, "Content-Type": "application/json", ...(opts.headers || {}) },
   });
+
+// The API returns database column names for tables and menu items.
+const toTable = (t: any): Table => ({
+  ...t, number: t.number ?? t.table_number, location: t.location ?? t.section,
+  currentOrderId: t.currentOrderId ?? t.current_order_id, orderGuestName: t.orderGuestName ?? t.current_guest,
+  orderTotal: t.orderTotal ?? t.current_total, orderStatus: t.orderStatus ?? t.order_status,
+});
+const toMenuItem = (i: any): MenuItem => ({
+  ...i, categoryId: i.categoryId ?? i.category_id, isAvailable: i.isAvailable ?? i.is_available,
+  isAlcohol: i.isAlcohol ?? i.is_alcohol, isPopular: i.isPopular ?? i.is_popular,
+  isVegetarian: i.isVegetarian ?? i.is_vegetarian, imageUrl: i.imageUrl ?? i.image_url,
+  excisePerUnit: i.excisePerUnit ?? i.excise_per_unit, requiresStamp: i.requiresStamp ?? i.requires_stamp,
+});
 
 // ── Types ───────────────────────────────────────────────────────────────────
 type Table = {
@@ -56,6 +71,7 @@ type OrderLine = {
   course: Course;
   doneness?: string;
   modifiers: string[];
+  addons?: ChosenModifier[];
   notes?: string;
   isAlcohol?: boolean;
   excisePerUnit?: number;
@@ -980,6 +996,7 @@ function OrderScreen({ table, order, lines, categories, menuItems, onBack, onAdd
                         {line.doneness && <span className="text-[9px] bg-orange-500/20 text-orange-300 px-1.5 py-0.5 rounded shrink-0">{line.doneness}</span>}
                         {line.isAlcohol && <span className="text-[9px] text-amber-400 shrink-0">🍺</span>}
                       </div>
+                      {line.addons?.length ? <p className="text-[10px] text-emerald-400/80 truncate">+ {line.addons.map(m => m.optionName).join(", ")}</p> : null}
                       {line.modifiers.length > 0 && <p className="text-[10px] text-indigo-400/60 truncate">{line.modifiers.join(" · ")}</p>}
                       {line.notes && <p className="text-[10px] text-amber-400/60 truncate">{line.notes}</p>}
                     </div>
@@ -1019,6 +1036,7 @@ function OrderScreen({ table, order, lines, categories, menuItems, onBack, onAdd
                         {line.course > 1 && <span className="text-[8px] bg-white/10 text-white/40 px-1 py-0.5 rounded">П{line.course}</span>}
                         {line.doneness && <span className="text-[8px] text-orange-400/50">{line.doneness}</span>}
                       </div>
+                      {(line.addons?.length || line.notes) ? <p className="text-[10px] text-white/40 truncate">{line.addons?.length ? `+ ${line.addons.map(m => m.optionName).join(", ")}` : line.notes}</p> : null}
                     </div>
                     <span className="text-xs text-white/40 shrink-0">{line.qty % 1 !== 0 ? line.qty.toFixed(1) : line.qty} × {fmt(line.price)}</span>
                     <span className="text-xs font-medium text-white/50 w-12 text-right shrink-0">{fmt(line.totalPrice)}</span>
@@ -1313,9 +1331,9 @@ export default function WaiterStationPage() {
         apiFetch("/fb/items").then(r => r.json()),
         apiFetch("/fb/cashbox/session").then(r => r.json()).catch(() => ({ session: null })),
       ]);
-      setTables(t.tables || []);
+      setTables((t.tables || []).map(toTable));
       setCategories((c.categories || []).sort((a: Category, b: Category) => a.sortOrder - b.sortOrder));
-      setMenuItems(m.items || []);
+      setMenuItems((m.items || []).map(toMenuItem));
       const allSessions: Session[] = (s.sessions || (s.session ? [s.session] : [])).map((x: any) => ({
         id: x.id, cashboxName: x.cashbox_name ?? x.cashboxName ?? "Каса",
         cashierName: x.cashier_name ?? x.cashierName,
@@ -1331,7 +1349,7 @@ export default function WaiterStationPage() {
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const iv = setInterval(() => {
-      apiFetch("/fb/tables").then(r => r.json()).then(d => setTables(d.tables || [])).catch(() => {});
+      apiFetch("/fb/tables").then(r => r.json()).then(d => setTables((d.tables || []).map(toTable))).catch(() => {});
     }, 30000);
     return () => clearInterval(iv);
   }, []);
@@ -1349,12 +1367,12 @@ export default function WaiterStationPage() {
         const d = await r.json();
         if (d.order) {
           setCurrentOrder({ id: d.order.id, openedAt: d.order.openedAt, guestCount: d.order.guestCount || 1 });
-          setOrderLines((d.order.items || []).map((i: any) => ({
+          setOrderLines((d.items || []).filter((i: any) => i.status !== "cancelled").map((i: any) => ({
             localId: uid(), id: i.id, itemId: i.itemId || i.item_id,
             name: i.name, price: Number(i.price),
             qty: Number(i.quantity), totalPrice: Number(i.totalPrice || i.total_price),
             course: 1 as Course, modifiers: [], notes: i.notes,
-            isAlcohol: !!i.isAlcohol, excisePerUnit: Number(i.excisePerUnit || 0),
+            isAlcohol: !!(i.isAlcohol ?? i.is_alcohol), excisePerUnit: Number(i.excisePerUnit ?? i.excise_per_unit ?? 0),
             exciseConfirmed: false, sent: true,
           })));
         }
@@ -1412,7 +1430,13 @@ export default function WaiterStationPage() {
   };
 
   // ── Add line to order ─────────────────────────────────────────────────────
-  const addLine = (line: Omit<OrderLine, "localId" | "id" | "sent" | "exciseConfirmed">) => {
+  const { pick, dialog: modifierDialog } = useModifierPicker(loadModifierGroups);
+
+  const addLine = async (line: Omit<OrderLine, "localId" | "id" | "sent" | "exciseConfirmed">) => {
+    const addons = await pick(line.itemId, line.name);
+    if (!addons) return;
+    const price = line.price + addons.reduce((sum, m) => sum + m.priceDelta, 0);
+    line = { ...line, addons, price, totalPrice: price * line.qty };
     setOrderLines(prev => [...prev, { ...line, localId: uid(), sent: false, exciseConfirmed: false }]);
   };
 
@@ -1449,15 +1473,17 @@ export default function WaiterStationPage() {
     if (unsent.length === 0) return;
     setSending(true);
     try {
-      await Promise.all(unsent.map(line => {
+      // One by one, so a rejected line never causes accepted ones to be sent twice.
+      for (const line of unsent) {
         const notes = buildNotes(line);
         const qty   = Math.round(line.qty * 100) / 100;
-        return apiFetch(`/fb/orders/${orderId}/items`, {
+        const r = await apiFetch(`/fb/orders/${orderId}/items`, {
           method: "POST",
-          body: JSON.stringify({ itemId: line.itemId, quantity: qty, notes: notes || undefined }),
+          body: JSON.stringify({ itemId: line.itemId, quantity: qty, notes: notes || undefined, modifiers: line.addons }),
         });
-      }));
-      setOrderLines(prev => prev.map(l => l.sent ? l : { ...l, sent: true }));
+        if (!r.ok) throw new Error(`${line.name}: ${(await r.json().catch(() => ({}))).error || "не вдалося додати"}`);
+        setOrderLines(prev => prev.map(l => l.localId === line.localId ? { ...l, sent: true } : l));
+      }
       toast({ title: `✅ ${unsent.length} поз. відправлено на кухню / бар` });
       load();
     } catch (e: any) {
@@ -1545,6 +1571,7 @@ export default function WaiterStationPage() {
           />
         )}
       </div>
+      {modifierDialog}
     </AppLayout>
   );
 }

@@ -1,3 +1,4 @@
+import { useModifierPicker } from "@/components/modifier-picker";
 import { useState } from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -21,6 +22,8 @@ const PORTION_PRESETS = [
   { label: "2",  value: 2    },
   { label: "3",  value: 3    },
 ];
+
+const loadModifierGroups = (itemId: number) => apiFetch(`/fb/modifier-groups?itemId=${itemId}`);
 
 export default function MenuPage() {
   const { orderId } = useParams<{ orderId: string }>();
@@ -82,9 +85,11 @@ export default function MenuPage() {
     ? menuItems.filter(i => i.name.toLowerCase().includes(search.toLowerCase()))
     : menuItems;
 
+  const { pick, dialog: modifierDialog } = useModifierPicker(loadModifierGroups);
+
   // ── Add item ──
   const addItem = useMutation({
-    mutationFn: (payload: { itemId: number; quantity: number; notes?: string }) =>
+    mutationFn: (payload: { itemId: number; quantity: number; notes?: string; modifiers?: { optionId: number }[] }) =>
       apiFetch(`/fb/orders/${orderId}/items`, {
         method: "POST",
         body: JSON.stringify(payload),
@@ -94,6 +99,7 @@ export default function MenuPage() {
       setTimeout(() => setAdded(a => { const n = { ...a }; delete n[variables.itemId]; return n; }), 1500);
       qc.invalidateQueries({ queryKey: ["waiter-order", orderId] });
     },
+    onError: (e: any) => alert(e.message),
   });
 
   // ── Remove item ──
@@ -109,12 +115,14 @@ export default function MenuPage() {
     setPortionCustom("");
   }
 
-  function confirmPortion() {
+  async function confirmPortion() {
     if (!portionItem) return;
     const qty = portionCustom !== "" ? (parseFloat(portionCustom) || 1) : portionQty;
     const notes = itemNotes[portionItem.id] || undefined;
-    addItem.mutate({ itemId: portionItem.id, quantity: qty, notes });
+    const item = portionItem;
     setPortionItem(null);
+    const modifiers = await pick(item.id, item.name);
+    if (modifiers) addItem.mutate({ itemId: item.id, quantity: qty, notes, modifiers });
   }
 
   const effectivePortionQty = portionCustom !== "" ? (parseFloat(portionCustom) || 0) : portionQty;
@@ -184,7 +192,10 @@ export default function MenuPage() {
                   <span className="w-7 h-6 rounded-full bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center shrink-0">
                     {qtyLabel}
                   </span>
-                  <span className="flex-1 text-sm text-gray-800 leading-tight truncate">{item.name}</span>
+                  <span className="flex-1 min-w-0 text-sm text-gray-800 leading-tight">
+                    <span className="block truncate">{item.name}</span>
+                    {item.notes && <span className="block truncate text-xs text-gray-400">{item.notes}</span>}
+                  </span>
                   <span className="text-sm font-bold text-gray-700 shrink-0">{price.toFixed(0)} ₴</span>
                   {canRemove && (
                     <button onClick={() => removeItem.mutate(item.id)}
@@ -303,6 +314,8 @@ export default function MenuPage() {
           )}
         </div>
       </div>
+
+      {modifierDialog}
 
       {/* ══ PORTION PICKER BOTTOM SHEET ══════════════════════════ */}
       {portionItem && (

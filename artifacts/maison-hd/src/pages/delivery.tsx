@@ -1,3 +1,4 @@
+import { useModifierPicker, type ChosenModifier } from "@/components/fb/modifier-picker";
 import { CloseBillDialog } from "@/components/fb/close-bill-dialog";
 import { useState, useEffect, useCallback } from "react";
 import { AppLayout } from "@/components/layout/app-layout";
@@ -17,6 +18,7 @@ import { uk } from "date-fns/locale";
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const API  = BASE.replace(/\/maison-hd$/, "") + "/api";
 const tok  = () => localStorage.getItem("hms_token") || "";
+const loadModifierGroups = async (itemId: number) => (await apiFetch(`/modifier-groups?itemId=${itemId}`)).json();
 const apiFetch = (path: string, opts?: RequestInit) =>
   fetch(API + "/fb" + path, { ...opts, headers: { Authorization: `Bearer ${tok()}`, "Content-Type": "application/json", ...(opts?.headers || {}) } });
 
@@ -36,7 +38,7 @@ type OrderItem = { id: number; name: string; quantity: number; price: string; to
 type MenuItem = { id: number; name: string; price: string; categoryId?: number; imageUrl?: string; image_url?: string };
 type Category = { id: number; name: string; emoji: string };
 
-type CartLine = { itemId: number; name: string; price: string; quantity: number; notes: string };
+type CartLine = { modifiers?: ChosenModifier[]; itemId: number; name: string; price: string; quantity: number; notes: string };
 
 const STATUS_COLS: { key: string; label: string; color: string; icon: any; next?: string; nextLabel?: string }[] = [
   { key: "open",       label: "Нові",       color: "border-amber-400 bg-amber-50",   icon: ShoppingBag,   next: "in_kitchen", nextLabel: "Передати на кухню" },
@@ -175,19 +177,27 @@ function NewOrderDialog({ open, onClose, categories, menuItems, onCreated }: {
     return matchCat && matchQ;
   });
 
-  const addItem = (item: MenuItem) => {
+  const { pick, dialog: modifierDialog } = useModifierPicker(loadModifierGroups);
+
+  const addItem = async (item: MenuItem) => {
+    const modifiers = await pick(item.id, item.name);
+    if (!modifiers) return;
+    const key = modifiers.map(m => m.optionId).sort().join(",");
+    const price = String(parseFloat(item.price) + modifiers.reduce((sum, m) => sum + m.priceDelta, 0));
     setCart(prev => {
-      const ex = prev.find(c => c.itemId === item.id);
-      if (ex) return prev.map(c => c.itemId === item.id ? { ...c, quantity: c.quantity + 1 } : c);
-      return [...prev, { itemId: item.id, name: item.name, price: item.price, quantity: 1, notes: "" }];
+      const same = (c: CartLine) => c.itemId === item.id && (c.modifiers || []).map(m => m.optionId).sort().join(",") === key;
+      if (prev.some(same)) return prev.map(c => same(c) ? { ...c, quantity: c.quantity + 1 } : c);
+      return [...prev, { itemId: item.id, name: item.name, price, quantity: 1, notes: "", modifiers }];
     });
   };
-  const removeItem = (itemId: number) => setCart(prev => {
-    const ex = prev.find(c => c.itemId === itemId);
-    if (ex && ex.quantity > 1) return prev.map(c => c.itemId === itemId ? { ...c, quantity: c.quantity - 1 } : c);
-    return prev.filter(c => c.itemId !== itemId);
+  // Removes one portion of the given cart line, or of the latest line of this dish.
+  const removeItem = (itemId: number, line?: CartLine) => setCart(prev => {
+    const target = line ?? [...prev].reverse().find(c => c.itemId === itemId);
+    if (!target) return prev;
+    if (target.quantity > 1) return prev.map(c => c === target ? { ...c, quantity: c.quantity - 1 } : c);
+    return prev.filter(c => c !== target);
   });
-  const cartQty = (id: number) => cart.find(c => c.itemId === id)?.quantity || 0;
+  const cartQty = (id: number) => cart.filter(c => c.itemId === id).reduce((sum, c) => sum + c.quantity, 0);
   const total = cart.reduce((s, c) => s + parseFloat(c.price) * c.quantity, 0);
 
   const handleCreate = async () => {
@@ -202,10 +212,11 @@ function NewOrderDialog({ open, onClose, categories, menuItems, onCreated }: {
       if (!orderRes.ok) throw new Error("Помилка створення замовлення");
       const { order } = await orderRes.json();
       for (const line of cart) {
-        await apiFetch(`/orders/${order.id}/items`, {
+        const added = await apiFetch(`/orders/${order.id}/items`, {
           method: "POST",
-          body: JSON.stringify({ itemId: line.itemId, quantity: line.quantity, notes: line.notes || undefined }),
+          body: JSON.stringify({ itemId: line.itemId, quantity: line.quantity, notes: line.notes || undefined, modifiers: line.modifiers }),
         });
+        if (!added.ok) throw new Error(`Замовлення #${order.id} створено неповним: «${line.name}» не додано.`);
       }
       toast({ title: `✅ Замовлення #${order.id} створено` });
       onCreated();
@@ -218,6 +229,7 @@ function NewOrderDialog({ open, onClose, categories, menuItems, onCreated }: {
 
   return (
     <Dialog open={open} onOpenChange={v => { if (!v) { onClose(); reset(); } }}>
+      {modifierDialog}
       <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col p-0 gap-0">
         <DialogHeader className="px-6 py-4 border-b">
           <DialogTitle className="flex items-center gap-2">
@@ -318,18 +330,19 @@ function NewOrderDialog({ open, onClose, categories, menuItems, onCreated }: {
               ) : cart.map(line => (
                 <div key={line.itemId} className="flex items-start gap-1.5">
                   <div className="flex items-center gap-1">
-                    <button onClick={() => removeItem(line.itemId)}
+                    <button onClick={() => removeItem(line.itemId, line)}
                       className="w-5 h-5 bg-stone-100 rounded flex items-center justify-center text-stone-500 hover:bg-red-100 hover:text-red-500">
                       <Minus className="w-2.5 h-2.5" />
                     </button>
                     <span className="w-4 text-center text-xs font-bold text-stone-700">{line.quantity}</span>
-                    <button onClick={() => addItem({ id: line.itemId, name: line.name, price: line.price })}
+                    <button onClick={() => setCart(prev => prev.map(c => c === line ? { ...c, quantity: c.quantity + 1 } : c))}
                       className="w-5 h-5 bg-stone-100 rounded flex items-center justify-center text-stone-500 hover:bg-indigo-100 hover:text-indigo-600">
                       <Plus className="w-2.5 h-2.5" />
                     </button>
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="text-xs text-stone-800 leading-snug line-clamp-2">{line.name}</p>
+                    {line.modifiers?.length ? <p className="text-[10px] text-stone-500">{line.modifiers.map(m => m.optionName).join(", ")}</p> : null}
                     <p className="text-xs text-stone-500">{fmtMoney(parseFloat(line.price) * line.quantity)}</p>
                   </div>
                 </div>
@@ -398,7 +411,7 @@ export default function DeliveryPage() {
     try {
       const r = await apiFetch(`/orders/${orderId}`).then(r => r.json());
       if (r.order) {
-        setOrders(prev => prev.map(o => o.id === orderId ? { ...o, items: r.order.items || [] } : o));
+        setOrders(prev => prev.map(o => o.id === orderId ? { ...o, items: r.items || [] } : o));
       }
     } catch { /**/ }
   };

@@ -1,3 +1,4 @@
+import { useModifierPicker } from "@/components/fb/modifier-picker";
 import { CloseBillDialog } from "@/components/fb/close-bill-dialog";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useLocation } from "wouter";
@@ -128,7 +129,10 @@ export default function FbPage() {
   }, []);
 
   const loadStats = async () => { const r = await apiFetch("/stats"); if (r.ok) setStats(await r.json()); };
-  const loadTables = async () => { const r = await apiFetch("/tables"); if (r.ok) { const d = await r.json(); setTables(d.tables || []); } };
+  const loadTables = async () => { const r = await apiFetch("/tables"); if (r.ok) {
+    const d = await r.json();
+    setTables((d.tables || []).map((t: any) => ({ ...t, number: t.number ?? t.table_number, location: t.location ?? t.section, currentOrderId: t.currentOrderId ?? t.current_order_id })));
+  } };
   const loadOrders = async (s?: string, t?: string) => {
     const params = new URLSearchParams();
     const sv = s ?? statusFilter; const tv = t ?? typeFilter;
@@ -138,7 +142,11 @@ export default function FbPage() {
     const r = await apiFetch(`/orders?${params}`);
     if (r.ok) { const d = await r.json(); setOrders(d.orders || []); }
   };
-  const loadItems = async () => { const r = await apiFetch("/items"); if (r.ok) { const d = await r.json(); setItems(d.items || []); } };
+  const loadItems = async () => { const r = await apiFetch("/items"); if (r.ok) {
+    const d = await r.json();
+    // The API returns database column names.
+    setItems((d.items || []).map((i: any) => ({ ...i, isAvailable: i.isAvailable ?? i.is_available, categoryId: i.categoryId ?? i.category_id, isPopular: i.isPopular ?? i.is_popular })));
+  } };
   const loadCategories = async () => { const r = await apiFetch("/categories"); if (r.ok) { const d = await r.json(); setCategories(d.categories || []); } };
   const loadLegalEntities = async () => {
     const apiBase = API.replace("/fb", "");
@@ -188,6 +196,8 @@ export default function FbPage() {
     setSelectedOrder(order);
     await loadOrderDetail(order.id);
   };
+
+  const { pick, dialog: modifierDialog } = useModifierPicker(loadModifierGroups);
 
   const handleBillPaid = () => {
     setClosingBill(null); setSelectedOrder(null); setOrderDetail(null);
@@ -307,7 +317,7 @@ export default function FbPage() {
                       <Badge className={`text-xs ${ITEM_STATUS_COLORS[it.status]}`}>{ITEM_STATUS_UA[it.status]}</Badge>
                     </div>
                     {it.notes && <p className="text-xs text-gray-400">{it.notes}</p>}
-                    <p className="text-xs text-gray-500">{it.quantity} × {parseFloat(it.price).toLocaleString()} ₴ = <span className="font-medium">{parseFloat(it.totalPrice).toLocaleString()} ₴</span></p>
+                    <p className="text-xs text-gray-500">{it.quantity} × {parseFloat(it.price).toLocaleString()} ₴ = <span className="font-medium">{parseFloat(it.totalPrice ?? it.total_price).toLocaleString()} ₴</span></p>
                   </div>
                   {!["billed", "cancelled", "served"].includes(ord.status) && (
                     <div className="flex gap-1 flex-shrink-0">
@@ -349,9 +359,13 @@ export default function FbPage() {
         </div>
 
         {closingBill && <CloseBillDialog orderId={closingBill.id} total={closingBill.total} onClose={() => setClosingBill(null)} onPaid={handleBillPaid} />}
+        {modifierDialog}
         <AddItemDialog open={showAddItem} onClose={() => setShowAddItem(false)} items={items} categories={categories}
           onAdd={async (itemId: number, qty: number, notes: string) => {
-            const r = await apiFetch(`/orders/${ord.id}/items`, { method: "POST", body: JSON.stringify({ itemId, quantity: qty, notes }) });
+            const modifiers = await pick(itemId, items.find((i: any) => i.id === itemId)?.name || "Страва");
+            if (!modifiers) return;
+            const r = await apiFetch(`/orders/${ord.id}/items`, { method: "POST", body: JSON.stringify({ itemId, quantity: qty, notes, modifiers }) });
+            if (!r.ok) toast({ title: "Помилка", description: (await r.clone().json().catch(() => ({}))).error, variant: "destructive" });
             if (r.ok) { toast({ title: "Позицію додано" }); setShowAddItem(false); await loadOrderDetail(ord.id); }
           }} />
       </AppLayout>
@@ -804,6 +818,8 @@ export default function FbPage() {
     </AppLayout>
   );
 }
+
+const loadModifierGroups = async (itemId: number) => (await apiFetch(`/modifier-groups?itemId=${itemId}`)).json();
 
 // ── Add item to order dialog ──────────────────────────────────────────────────
 function AddItemDialog({ open, onClose, items, categories, onAdd }: any) {
