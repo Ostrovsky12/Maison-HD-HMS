@@ -413,7 +413,22 @@ router.post("/public/guest-orders", orderLimiter, async (req, res) => {
       const qty = Number(item.quantity ?? 1);
       if (!Number.isInteger(qty) || qty < 1 || qty > 100) throw new Error("Некоректна кількість страв.");
       // Sum modifier price deltas
-      const mods: Array<{ groupId: number; groupName: string; optionId: number; optionName: string; priceDelta: number }> = Array.isArray(item.modifiers) ? item.modifiers : [];
+      const optionIds: number[] = (Array.isArray(item.modifiers) ? item.modifiers : []).map((m: any) => Number(m?.optionId));
+      let mods: Array<{ groupId: number; groupName: string; optionId: number; optionName: string; priceDelta: number }> = [];
+      if (optionIds.length) {
+        if (new Set(optionIds).size !== optionIds.length || !optionIds.every(id => Number.isSafeInteger(id) && id > 0)) {
+          throw new Error("Некоректний модифікатор. Оновіть меню.");
+        }
+        const { rows } = await client.query(
+          `SELECT g.id AS "groupId", g.name AS "groupName", mo.id AS "optionId", mo.name AS "optionName", mo.price_delta AS "priceDelta"
+             FROM fb_modifier_options mo
+             JOIN fb_modifier_groups g ON g.id = mo.group_id
+            WHERE mo.id = ANY($1::int[]) AND g.item_id = $2 AND g.organization_id = $3 AND mo.is_available IS NOT FALSE`,
+          [optionIds, item.itemId, orgId],
+        );
+        if (rows.length !== optionIds.length) throw new Error("Модифікатор недоступний. Оновіть меню.");
+        mods = rows.map((m: any) => ({ ...m, priceDelta: Number(m.priceDelta) }));
+      }
       const modDelta = mods.reduce((s, m) => s + (parseFloat(String(m.priceDelta)) || 0), 0);
       const unitPrice = (parseFloat(price) + modDelta).toFixed(2);
       const total = (parseFloat(unitPrice) * qty).toFixed(2);
